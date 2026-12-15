@@ -48,22 +48,30 @@
 
 ## Запуск на Linux как демона
 
-На Linux доступны скрипты `start.sh`, `stop.sh` и `status.sh`. Они собирают frontend и backend, затем запускают backend в фоне через `nohup` (PID и лог лежат в `backend/MusicApp.Api/storage/`).
+На Linux доступны скрипты `start.sh`, `stop.sh` и `status.sh`. `start.sh` сам проверяет и устанавливает зависимости: базовые утилиты (`curl`, `tar`, `gzip`) через системный пакетный менеджер (нужен `sudo` или root), .NET SDK 9 в `~/.dotnet` и Node.js 20+ в `~/.local/volna-node`, если их нет или версия слишком старая. Затем он собирает frontend/backend и запускает backend в фоне через `nohup` (PID и лог лежат в `backend/MusicApp.Api/storage/`).
 
 ```bash
 chmod +x start.sh stop.sh status.sh
-./start.sh
+./start.sh        # первый запуск: установка зависимостей и вопросы по настройкам
 ./status.sh
 ./stop.sh
 ```
 
-- По умолчанию backend слушает `http://0.0.0.0:5080`; другой порт можно задать через `VOLNA_PORT=5081 ./start.sh`.
+При первом запуске (а также при `./start.sh --reconfigure`) скрипт спрашивает:
+- порт сервера (по умолчанию `5080`);
+- адрес прослушивания (`0.0.0.0` — доступ по LAN, `127.0.0.1` — только этот ПК);
+- путь к `opencode` (по умолчанию — автоопределение; `-` — автоопределение);
+- включать ли ИИ-подсказки `opencode`.
+
+Ответы сохраняются в `.env` в корне проекта (не коммитится, права `600`), и при следующих запусках вопросы не задаются. Переменные окружения, переданные перед запуском, имеют приоритет над `.env`. Прокси для YouTube не запрашивается; при необходимости его можно задать вручную через `YouTube__ProxyUrl` в `.env` или окружении.
+
+- По умолчанию backend слушает `http://0.0.0.0:5080`; другой порт можно задать в `.env` или через `VOLNA_PORT=5081 ./start.sh`.
 - Лог: `backend/MusicApp.Api/storage/volna.log`, PID: `backend/MusicApp.Api/storage/volna.pid`.
 - Для доступа из LAN откройте TCP 5080 в файрволе, например:
   ```bash
   sudo ufw allow from 192.168.0.0/16 to any port 5080 proto tcp
   ```
-- Переменные `YouTube__ProxyUrl`, `OPENCODE_PATH` и другие настройки применяются из окружения, в котором запущен `./start.sh`.
+- `opencode` на Linux ищется в `PATH`, а также в `~/.opencode/bin/opencode` и `~/.local/bin/opencode`; при необходимости путь можно явно задать через `OPENCODE_PATH`. Авторизация opencode должна быть выполнена под тем же пользователем, который запускает сервис. Сам `opencode` скрипт не устанавливает.
 - Для автозапуска после перезагрузки можно добавить systemd-юнит, который запускает `dotnet /path/to/backend/MusicApp.Api/bin/Release/net9.0/MusicApp.Api.dll` с рабочей директорией `backend/MusicApp.Api`.
 
 ## Ручной запуск

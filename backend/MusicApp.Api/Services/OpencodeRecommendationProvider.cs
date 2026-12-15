@@ -581,35 +581,91 @@ public sealed partial class OpencodeRecommendationProvider
     private static string? FindExecutable()
     {
         var configured = Environment.GetEnvironmentVariable("OPENCODE_PATH");
-        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        if (IsExecutable(configured))
         {
             return configured;
         }
 
-        var npmDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "npm",
-            "node_modules",
-            "opencode-ai",
-            "bin",
-            "opencode.exe");
-        if (File.Exists(npmDirectory))
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (OperatingSystem.IsWindows())
         {
-            return npmDirectory;
+            var npmDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "npm",
+                "node_modules",
+                "opencode-ai",
+                "bin",
+                "opencode.exe");
+            if (IsExecutable(npmDirectory))
+            {
+                return npmDirectory;
+            }
+        }
+        else
+        {
+            var commonCandidates = new[]
+            {
+                Path.Combine(home, ".opencode", "bin", "opencode"),
+                Path.Combine(home, ".local", "bin", "opencode"),
+                "/usr/local/bin/opencode",
+                "/usr/bin/opencode"
+            };
+            foreach (var candidate in commonCandidates)
+            {
+                if (IsExecutable(candidate))
+                {
+                    return candidate;
+                }
+            }
         }
 
+        var executableNames = OperatingSystem.IsWindows()
+            ? new[] { "opencode.exe" }
+            : new[] { "opencode" };
         var pathDirectories = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
         foreach (var directory in pathDirectories)
         {
-            var candidate = Path.Combine(directory.Trim(), "opencode.exe");
-            if (File.Exists(candidate))
+            var trimmed = directory.Trim().Trim('"');
+            if (trimmed.Length == 0)
             {
-                return candidate;
+                continue;
+            }
+
+            foreach (var name in executableNames)
+            {
+                var candidate = Path.Combine(trimmed, name);
+                if (IsExecutable(candidate))
+                {
+                    return candidate;
+                }
             }
         }
 
         return null;
+    }
+
+    private static bool IsExecutable(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return true;
+        }
+
+        try
+        {
+            var mode = File.GetUnixFileMode(path);
+            return (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return true;
+        }
     }
 
     private static string Truncate(string value, int maxLength)
