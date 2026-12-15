@@ -20,7 +20,7 @@
 
 ## Требования
 
-- Windows 10/11 (для `start.bat`; ручной запуск возможен на любой ОС)
+- Windows 10/11 (для `start.bat`) или Linux (для `start.sh`; ручной запуск возможен на любой ОС)
 - .NET SDK 9
 - Node.js 20+ и npm
 - Доступ в интернет к `archive.org`; для YouTube — доступ к `youtube.com`
@@ -45,6 +45,26 @@
 - Очистка cookie создаёт новый профиль; копирование cookie = тот же профиль. Выбранные источники и ползунок «Лайкнутые — Новые» хранятся в `localStorage` браузера.
 - Для API-клиентов и тестов можно явно передать заголовок `X-Profile-Id: <ключ профиля>` — он имеет приоритет над cookie.
 - SQLite работает в режиме WAL с увеличенным таймаутом блокировки; этого достаточно для небольшого числа одновременных пользователей.
+
+## Запуск на Linux как демона
+
+На Linux доступны скрипты `start.sh`, `stop.sh` и `status.sh`. Они собирают frontend и backend, затем запускают backend в фоне через `nohup` (PID и лог лежат в `backend/MusicApp.Api/storage/`).
+
+```bash
+chmod +x start.sh stop.sh status.sh
+./start.sh
+./status.sh
+./stop.sh
+```
+
+- По умолчанию backend слушает `http://0.0.0.0:5080`; другой порт можно задать через `VOLNA_PORT=5081 ./start.sh`.
+- Лог: `backend/MusicApp.Api/storage/volna.log`, PID: `backend/MusicApp.Api/storage/volna.pid`.
+- Для доступа из LAN откройте TCP 5080 в файрволе, например:
+  ```bash
+  sudo ufw allow from 192.168.0.0/16 to any port 5080 proto tcp
+  ```
+- Переменные `YouTube__ProxyUrl`, `OPENCODE_PATH` и другие настройки применяются из окружения, в котором запущен `./start.sh`.
+- Для автозапуска после перезагрузки можно добавить systemd-юнит, который запускает `dotnet /path/to/backend/MusicApp.Api/bin/Release/net9.0/MusicApp.Api.dll` с рабочей директорией `backend/MusicApp.Api`.
 
 ## Ручной запуск
 
