@@ -1,0 +1,590 @@
+using Microsoft.EntityFrameworkCore;
+using MusicApp.Api.Catalog;
+using MusicApp.Api.Data;
+using MusicApp.Api.Domain;
+using MusicApp.Api.Recommendations;
+
+namespace MusicApp.Api.Services;
+
+public sealed class RecommendationFeedService
+{
+    private const int TargetBufferSize = 100;
+    private const int OpencodeQueryCount = 10;
+    private const int OpencodeLowWatermark = 15;
+    private const int RecentLimit = 500;
+    private const int RecentQueryLimit = 80;
+
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly RadioRecommendationEngine _engine;
+    private readonly OpencodeRecommendationProvider _opencode;
+    private readonly OpencodeQueryExpansionService _opencodeQueries;
+    private readonly OpencodeUsageTracker _opencodeUsage;
+    private readonly ILogger<RecommendationFeedService> _logger;
+    private readonly bool _opencodeEnabled;
+    private readonly SemaphoreSlim _opencodeGate = new(1, 1);
+    private readonly Dictionary<int, FeedState> _states = new();
+    private readonly object _statesLock = new();
+
+    public RecommendationFeedService(
+        IServiceScopeFactory scopeFactory,
+        RadioRecommendationEngine engine,
+        OpencodeRecommendationProvider opencode,
+        OpencodeQueryExpansionService opencodeQueries,
+        OpencodeUsageTracker opencodeUsage,
+        IConfiguration configuration,
+        ILogger<RecommendationFeedService> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _engine = engine;
+        _opencode = opencode;
+        _opencodeQueries = opencodeQueries;
+        _opencodeUsage = opencodeUsage;
+        _logger = logger;
+        var enabledValue = configuration["Recommendation:OpencodeEnabled"];
+        _opencodeEnabled = !string.Equals(enabledValue, "false", StringComparison.OrdinalIgnoreCase) &&
+                           !string.Equals(enabledValue, "0", StringComparison.Ordinal);
+    }
+
+    public async Task<IReadOnlyList<RecommendationCandidate>> TakeCandidatesAsync(
+        int userId,
+        MusicSource selectedSources,
+        int count,
+        CancellationToken cancellationToken)
+    {
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        var state = GetState(userId);
+        await state.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken);
+
+            var taken = new List<RecommendationCandidate>();
+            while (taken.Count < count && state.Buffer.Count > 0)
+            {
+                var candidate = state.Buffer[0];
+                state.Buffer.RemoveAt(0);
+                taken.Add(candidate);
+                state.Recent.Enqueue(candidate.Key);
+                while (state.Recent.Count > RecentLimit)
+                {
+                    var oldKey = state.Recent.Dequeue();
+                    if (!state.Buffer.Any(item => item.Key == oldKey))
+                    {
+                        state.Known.Remove(oldKey);
+                    }
+                }
+            }
+
+            if (taken.Count > 0)
+            {
+                await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken);
+            }
+
+            TryStartOpencode(state, userId, selectedSources);
+            return taken;
+        }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    public async Task ResetHistoryAsync(int userId, CancellationToken cancellationToken)
+    {
+        var state = GetState(userId);
+        await state.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            state.Recent.Clear();
+            state.LikedRecent.Clear();
+            state.RecentQueries.Clear();
+            state.Known.Clear();
+            foreach (var candidate in state.Buffer)
+            {
+                state.Known.Add(candidate.Key);
+            }
+
+            state.OpencodeCooldownUntil = DateTime.MinValue;
+        }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<RecommendationCandidate>> TakeLikedCandidatesAsync(
+        int userId,
+        MusicSource selectedSources,
+        int count,
+        CancellationToken cancellationToken)
+    {
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        var state = GetState(userId);
+        await state.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var likedIds = await db.Feedbacks
+                .AsNoTracking()
+                .Where(feedback => feedback.UserId == userId && feedback.Value == FeedbackValues.Like)
+                .Select(feedback => feedback.TrackId)
+                .ToListAsync(cancellationToken);
+            if (likedIds.Count == 0)
+            {
+                return [];
+            }
+
+            var sourceList = MusicSources.Split(selectedSources).ToList();
+            var now = DateTime.UtcNow;
+            var likedTracks = await db.Tracks
+                .AsNoTracking()
+                .Include(track => track.Genres)
+                .Include(track => track.Tags)
+                .AsSplitQuery()
+                .Where(track => likedIds.Contains(track.Id) &&
+                                sourceList.Contains(track.Source) &&
+                                (track.UnavailableUntil == null || track.UnavailableUntil <= now))
+                .ToListAsync(cancellationToken);
+            if (likedTracks.Count == 0)
+            {
+                return [];
+            }
+
+            var recentIds = state.LikedRecent.ToHashSet();
+            var fresh = likedTracks.Where(track => !recentIds.Contains(track.Id)).ToList();
+            if (fresh.Count == 0)
+            {
+                state.LikedRecent.Clear();
+                fresh = likedTracks;
+            }
+
+            var feedback = await LoadFeedbackAsync(db, userId, cancellationToken);
+            var chosen = _engine.GenerateBatch(
+                fresh.Select(RadioService.ToFeatures).ToList(),
+                feedback,
+                new RadioHistory([]),
+                selectedSources,
+                count,
+                random: null,
+                quotas: null);
+            var byId = fresh.ToDictionary(track => track.Id);
+            var result = new List<RecommendationCandidate>();
+
+            foreach (var feature in chosen)
+            {
+                if (!byId.TryGetValue(feature.TrackId, out var track))
+                {
+                    continue;
+                }
+
+                var key = RecommendationKeys.Create(track.Artist, track.Title);
+                result.Add(new RecommendationCandidate(
+                    track.Artist,
+                    track.Title,
+                    track.Genres.Select(genre => genre.Genre).OrderBy(GenreCatalog.GenreOrder).ToList(),
+                    track.DurationSeconds,
+                    "liked",
+                    key,
+                    track.Id));
+                state.LikedRecent.Enqueue(track.Id);
+                while (state.LikedRecent.Count > 80)
+                {
+                    state.LikedRecent.Dequeue();
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    private async Task FillFromAlgorithmAsync(
+        FeedState state,
+        int userId,
+        MusicSource selectedSources,
+        CancellationToken cancellationToken)
+    {
+        var needed = TargetBufferSize - state.Buffer.Count;
+        if (needed <= 0)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (state.LastAlgorithmProduced == 0 &&
+            now - state.LastAlgorithmAttemptUtc < TimeSpan.FromMilliseconds(750))
+        {
+            return;
+        }
+
+        state.LastAlgorithmAttemptUtc = now;
+        var added = 0;
+
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var catalog = scope.ServiceProvider.GetRequiredService<CatalogService>();
+
+        var feedback = await LoadFeedbackAsync(db, userId, cancellationToken);
+        var likedIds = await db.Feedbacks
+            .AsNoTracking()
+            .Where(item => item.UserId == userId && item.Value == FeedbackValues.Like)
+            .Select(item => item.TrackId)
+            .ToListAsync(cancellationToken);
+        var likedSet = likedIds.ToHashSet();
+        var pool = await catalog.GetRadioCandidatesAsync(selectedSources, userId, cancellationToken);
+        var unseenTracks = pool
+            .Where(track => !likedSet.Contains(track.Id) &&
+                            !state.Known.Contains(RecommendationKeys.Create(track.Artist, track.Title)))
+            .ToList();
+        if (unseenTracks.Count == 0)
+        {
+            state.LastAlgorithmProduced = 0;
+            return;
+        }
+
+        var trackById = unseenTracks.ToDictionary(track => track.Id);
+        var features = unseenTracks.Select(RadioService.ToFeatures).ToList();
+        var russianQuota = Math.Max(1, needed / 8);
+        var chosen = _engine.GenerateBatch(
+            features,
+            feedback,
+            new RadioHistory([]),
+            selectedSources,
+            needed,
+            random: null,
+            quotas: [new GenreQuota("russian", russianQuota)]);
+
+        foreach (var feature in chosen)
+        {
+            if (!trackById.TryGetValue(feature.TrackId, out var track))
+            {
+                continue;
+            }
+
+            var key = RecommendationKeys.Create(track.Artist, track.Title);
+            if (key == "|" || !state.Known.Add(key))
+            {
+                continue;
+            }
+
+            var genres = track.Genres
+                .Select(genre => genre.Genre)
+                .OrderBy(GenreCatalog.GenreOrder)
+                .ToList();
+            state.Buffer.Add(new RecommendationCandidate(
+                track.Artist,
+                track.Title,
+                genres,
+                track.DurationSeconds,
+                "algorithm",
+                key));
+            added++;
+        }
+
+        state.LastAlgorithmProduced = added;
+    }
+
+    private void TryStartOpencode(FeedState state, int userId, MusicSource selectedSources)
+    {
+        if (!_opencodeEnabled || !_opencode.IsAvailable || state.OpencodeInFlight)
+        {
+            return;
+        }
+
+        if (DateTime.UtcNow < state.OpencodeCooldownUntil)
+        {
+            return;
+        }
+
+        var opencodeCount = state.Buffer.Count(candidate => candidate.Origin == "opencode");
+        if (opencodeCount >= OpencodeLowWatermark)
+        {
+            return;
+        }
+
+        state.OpencodeInFlight = true;
+        var excludedQueries = state.RecentQueries.ToList();
+        _ = Task.Run(() => GenerateOpencodeBatchAsync(userId, selectedSources, excludedQueries, state));
+    }
+
+    private async Task GenerateOpencodeBatchAsync(
+        int userId,
+        MusicSource selectedSources,
+        IReadOnlyList<string> excludedQueries,
+        FeedState state)
+    {
+        try
+        {
+            string tasteSummary;
+            HashSet<string> likedKeys;
+            string? extraPrompt;
+            using (var scope = _scopeFactory.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var feedback = await LoadFeedbackAsync(db, userId, CancellationToken.None);
+                var profile = _engine.BuildProfile(feedback);
+                tasteSummary = BuildTasteSummary(profile, feedback);
+                likedKeys = await LoadLikedKeysAsync(db, userId, CancellationToken.None);
+                extraPrompt = await db.Users
+                    .AsNoTracking()
+                    .Where(user => user.Id == userId)
+                    .Select(user => user.OpencodePrompt)
+                    .FirstOrDefaultAsync(CancellationToken.None);
+            }
+
+            OpencodeQueryGenerationResult plan;
+            await _opencodeGate.WaitAsync();
+            try
+            {
+                plan = await _opencode.GenerateQueriesAsync(
+                    tasteSummary,
+                    excludedQueries,
+                    OpencodeQueryCount,
+                    extraPrompt,
+                    CancellationToken.None);
+            }
+            finally
+            {
+                _opencodeGate.Release();
+            }
+
+            _opencodeUsage.Add(userId, plan.Usage);
+            var queries = plan.Queries;
+            var generated = queries.Count > 0
+                ? await _opencodeQueries.ExpandAsync(queries, selectedSources, userId, CancellationToken.None)
+                : [];
+            var added = 0;
+
+            await state.Gate.WaitAsync();
+            try
+            {
+                var newCandidates = new List<RecommendationCandidate>();
+                foreach (var candidate in generated)
+                {
+                    var key = RecommendationKeys.Create(candidate.Artist, candidate.Title);
+                    if (key == "|" || likedKeys.Contains(key) || !state.Known.Add(key))
+                    {
+                        continue;
+                    }
+
+                    newCandidates.Add(candidate with { Key = key });
+                    added++;
+                }
+
+                foreach (var query in queries)
+                {
+                    var normalized = query.Trim();
+                    if (normalized.Length == 0 ||
+                        state.RecentQueries.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    state.RecentQueries.Enqueue(normalized);
+                    while (state.RecentQueries.Count > RecentQueryLimit)
+                    {
+                        state.RecentQueries.Dequeue();
+                    }
+                }
+
+                if (newCandidates.Count > 0)
+                {
+                    state.Buffer.InsertRange(0, newCandidates);
+                }
+
+                while (state.Buffer.Count > TargetBufferSize)
+                {
+                    var removed = state.Buffer[^1];
+                    state.Buffer.RemoveAt(state.Buffer.Count - 1);
+                    if (!state.Recent.Contains(removed.Key))
+                    {
+                        state.Known.Remove(removed.Key);
+                    }
+                }
+
+                state.OpencodeCooldownUntil = added >= OpencodeLowWatermark
+                    ? DateTime.MinValue
+                    : DateTime.UtcNow.AddSeconds(added > 0 ? 30 : 45);
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "opencode recommendation batch failed");
+            state.OpencodeCooldownUntil = DateTime.UtcNow.AddSeconds(60);
+        }
+        finally
+        {
+            state.OpencodeInFlight = false;
+        }
+    }
+
+    private static string BuildTasteSummary(
+        TasteProfile profile,
+        IReadOnlyList<FeedbackSample> feedback)
+    {
+        var parts = new List<string>();
+        var likedGenres = profile.GenreAffinity
+            .Where(pair => pair.Value > 0)
+            .OrderByDescending(pair => pair.Value)
+            .Take(8)
+            .Select(pair => pair.Key)
+            .ToList();
+        if (likedGenres.Count > 0)
+        {
+            parts.Add("Любимые жанры: " + string.Join(", ", likedGenres));
+        }
+
+        var likedTags = profile.TagAffinity
+            .Where(pair => pair.Value > 0)
+            .OrderByDescending(pair => pair.Value)
+            .Take(10)
+            .Select(pair => pair.Key)
+            .ToList();
+        if (likedTags.Count > 0)
+        {
+            parts.Add("Любимые теги: " + string.Join(", ", likedTags));
+        }
+
+        var likedArtists = profile.ArtistAffinity
+            .Where(pair => pair.Value > 0)
+            .OrderByDescending(pair => pair.Value)
+            .Take(12)
+            .Select(pair => pair.Key)
+            .ToList();
+        if (likedArtists.Count > 0)
+        {
+            parts.Add("Любимые исполнители: " + string.Join(", ", likedArtists));
+        }
+
+        var dislikedGenres = profile.GenreAffinity
+            .Where(pair => pair.Value < 0)
+            .OrderBy(pair => pair.Value)
+            .Take(5)
+            .Select(pair => pair.Key)
+            .ToList();
+        if (dislikedGenres.Count > 0)
+        {
+            parts.Add("Нежелательные жанры: " + string.Join(", ", dislikedGenres));
+        }
+
+        var likedSamples = feedback
+            .Where(sample => sample.Value > 0)
+            .Select(sample => sample.Features.ArtistKey)
+            .Where(artist => !string.IsNullOrWhiteSpace(artist))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(10)
+            .ToList();
+        if (likedSamples.Count > 0)
+        {
+            parts.Add("Примеры понравившихся исполнителей: " + string.Join(", ", likedSamples));
+        }
+
+        if (parts.Count == 0)
+        {
+            parts.Add("Оценок пока нет; ориентируйся на популярные треки разных жанров.");
+        }
+
+        return string.Join('\n', parts);
+    }
+
+    private static async Task<HashSet<string>> LoadLikedKeysAsync(
+        AppDbContext db,
+        int userId,
+        CancellationToken cancellationToken)
+    {
+        var likedIds = await db.Feedbacks
+            .AsNoTracking()
+            .Where(feedback => feedback.UserId == userId && feedback.Value == FeedbackValues.Like)
+            .Select(feedback => feedback.TrackId)
+            .ToListAsync(cancellationToken);
+        if (likedIds.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        var rows = await db.Tracks
+            .AsNoTracking()
+            .Where(track => likedIds.Contains(track.Id))
+            .Select(track => new { track.Artist, track.Title })
+            .ToListAsync(cancellationToken);
+        return rows
+            .Select(row => RecommendationKeys.Create(row.Artist, row.Title))
+            .Where(key => key != "|")
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static async Task<IReadOnlyList<FeedbackSample>> LoadFeedbackAsync(
+        AppDbContext db,
+        int userId,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.Feedbacks
+            .AsNoTracking()
+            .Where(feedback => feedback.UserId == userId &&
+                               (feedback.Value == FeedbackValues.Like || feedback.Value == FeedbackValues.Dislike))
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = rows.Select(feedback => feedback.TrackId).Distinct().ToList();
+        var tracks = await db.Tracks
+            .AsNoTracking()
+            .Include(track => track.Genres)
+            .Include(track => track.Tags)
+            .AsSplitQuery()
+            .Where(track => ids.Contains(track.Id))
+            .ToListAsync(cancellationToken);
+        var byId = tracks.ToDictionary(track => track.Id);
+
+        return rows
+            .Where(feedback => byId.ContainsKey(feedback.TrackId))
+            .Select(feedback => new FeedbackSample(RadioService.ToFeatures(byId[feedback.TrackId]), feedback.Value))
+            .ToList();
+    }
+
+    private FeedState GetState(int userId)
+    {
+        lock (_statesLock)
+        {
+            if (!_states.TryGetValue(userId, out var state))
+            {
+                state = new FeedState();
+                _states[userId] = state;
+            }
+
+            return state;
+        }
+    }
+
+    private sealed class FeedState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public List<RecommendationCandidate> Buffer { get; } = [];
+        public Queue<string> Recent { get; } = new();
+        public Queue<string> RecentQueries { get; } = new();
+        public Queue<int> LikedRecent { get; } = new();
+        public HashSet<string> Known { get; } = new(StringComparer.Ordinal);
+        public bool OpencodeInFlight { get; set; }
+        public DateTime OpencodeCooldownUntil { get; set; } = DateTime.MinValue;
+        public DateTime LastAlgorithmAttemptUtc { get; set; } = DateTime.MinValue;
+        public int LastAlgorithmProduced { get; set; }
+    }
+}

@@ -1,0 +1,18 @@
+# .NET
+**/bin/
+**/obj/
+*.user
+.vs/
+
+# Local database
+backend/MusicApp.Api/storage/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Secrets and local files
+.env
+*.local
+*.log
