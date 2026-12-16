@@ -59,6 +59,7 @@ public static class ApiEndpoints
         api.MapPut("/opencode/prompt", async (
             OpencodePromptRequest? request,
             AppDbContext db,
+            RecommendationFeedService feed,
             ICurrentUser currentUser,
             CancellationToken cancellationToken) =>
         {
@@ -78,8 +79,15 @@ public static class ApiEndpoints
                 return Results.NotFound(new { error = "Профиль не найден." });
             }
 
-            user.OpencodePrompt = prompt.Length == 0 ? null : prompt;
+            var normalizedPrompt = prompt.Length == 0 ? null : prompt;
+            var changed = !string.Equals(user.OpencodePrompt, normalizedPrompt, StringComparison.Ordinal);
+            user.OpencodePrompt = normalizedPrompt;
             await db.SaveChangesAsync(cancellationToken);
+            if (changed)
+            {
+                await feed.ResetForPromptAsync(currentUser.UserId, cancellationToken);
+            }
+
             return Results.Ok(new OpencodePromptResponse(
                 user.OpencodePrompt ?? string.Empty,
                 OpencodeRecommendationProvider.MaxExtraPromptLength));

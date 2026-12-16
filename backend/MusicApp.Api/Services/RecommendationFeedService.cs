@@ -79,6 +79,7 @@ public sealed class RecommendationFeedService
         await state.Gate.WaitAsync(cancellationToken);
         try
         {
+            state.LastSources = selectedSources;
             await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken);
 
             var taken = new List<RecommendationCandidate>();
@@ -122,17 +123,81 @@ public sealed class RecommendationFeedService
             state.LikedRecent.Clear();
             state.RecentQueries.Clear();
             state.Known.Clear();
-            foreach (var candidate in state.Buffer)
+            state.Buffer.Clear();
+            ResetOpencodeState(state);
+            if (state.LastSources is MusicSource sources)
             {
-                state.Known.Add(candidate.Key);
+                TryStartOpencode(state, userId, sources);
             }
-
-            state.OpencodeCooldownUntil = DateTime.MinValue;
         }
         finally
         {
             state.Gate.Release();
         }
+    }
+
+    public async Task ResetForPromptAsync(int userId, CancellationToken cancellationToken)
+    {
+        var state = GetState(userId);
+        await state.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            ResetBuffer(state);
+            state.RecentQueries.Clear();
+            ResetOpencodeState(state);
+            if (state.LastSources is MusicSource sources)
+            {
+                TryStartOpencode(state, userId, sources);
+            }
+        }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    public async Task ResetForNewStreamAsync(
+        int userId,
+        MusicSource selectedSources,
+        CancellationToken cancellationToken)
+    {
+        var state = GetState(userId);
+        await state.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            ResetBuffer(state);
+            state.LastSources = selectedSources;
+            ResetOpencodeState(state);
+            TryStartOpencode(state, userId, selectedSources);
+        }
+        finally
+        {
+            state.Gate.Release();
+        }
+    }
+
+    private static void ResetBuffer(FeedState state)
+    {
+        var bufferKeys = state.Buffer.Select(candidate => candidate.Key).ToList();
+        state.Buffer.Clear();
+        var recent = state.Recent.ToHashSet(StringComparer.Ordinal);
+        foreach (var key in bufferKeys)
+        {
+            if (!recent.Contains(key))
+            {
+                state.Known.Remove(key);
+            }
+        }
+
+        state.LastAlgorithmAttemptUtc = DateTime.MinValue;
+        state.LastAlgorithmProduced = 0;
+    }
+
+    private static void ResetOpencodeState(FeedState state)
+    {
+        state.OpencodeCooldownUntil = DateTime.MinValue;
+        state.OpencodeVersion++;
+        state.OpencodeRestartPending = true;
     }
 
     public async Task<IReadOnlyList<RecommendationCandidate>> TakeLikedCandidatesAsync(
@@ -317,7 +382,13 @@ public sealed class RecommendationFeedService
 
     private void TryStartOpencode(FeedState state, int userId, MusicSource selectedSources)
     {
-        if (!_opencodeEnabled || !_opencode.IsAvailable || state.OpencodeInFlight)
+        if (!_opencodeEnabled || !_opencode.IsAvailable)
+        {
+            state.OpencodeRestartPending = false;
+            return;
+        }
+
+        if (state.OpencodeInFlight)
         {
             return;
         }
@@ -334,15 +405,18 @@ public sealed class RecommendationFeedService
         }
 
         state.OpencodeInFlight = true;
+        state.OpencodeRestartPending = false;
+        var version = state.OpencodeVersion;
         var excludedQueries = state.RecentQueries.ToList();
-        _ = Task.Run(() => GenerateOpencodeBatchAsync(userId, selectedSources, excludedQueries, state));
+        _ = Task.Run(() => GenerateOpencodeBatchAsync(userId, selectedSources, excludedQueries, state, version));
     }
 
     private async Task GenerateOpencodeBatchAsync(
         int userId,
         MusicSource selectedSources,
         IReadOnlyList<string> excludedQueries,
-        FeedState state)
+        FeedState state,
+        int version)
     {
         try
         {
@@ -389,6 +463,11 @@ public sealed class RecommendationFeedService
             await state.Gate.WaitAsync();
             try
             {
+                if (state.OpencodeVersion != version)
+                {
+                    return;
+                }
+
                 var newCandidates = new List<RecommendationCandidate>();
                 foreach (var candidate in generated)
                 {
@@ -445,11 +524,26 @@ public sealed class RecommendationFeedService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "opencode recommendation batch failed");
-            state.OpencodeCooldownUntil = DateTime.UtcNow.AddSeconds(_opencodeErrorCooldownSeconds);
+            if (state.OpencodeVersion == version)
+            {
+                state.OpencodeCooldownUntil = DateTime.UtcNow.AddSeconds(_opencodeErrorCooldownSeconds);
+            }
         }
         finally
         {
-            state.OpencodeInFlight = false;
+            await state.Gate.WaitAsync();
+            try
+            {
+                state.OpencodeInFlight = false;
+                if (state.OpencodeRestartPending && state.LastSources is MusicSource sources)
+                {
+                    TryStartOpencode(state, userId, sources);
+                }
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
         }
     }
 
@@ -602,6 +696,9 @@ public sealed class RecommendationFeedService
         public Queue<int> LikedRecent { get; } = new();
         public HashSet<string> Known { get; } = new(StringComparer.Ordinal);
         public bool OpencodeInFlight { get; set; }
+        public bool OpencodeRestartPending { get; set; }
+        public int OpencodeVersion { get; set; }
+        public MusicSource? LastSources { get; set; }
         public DateTime OpencodeCooldownUntil { get; set; } = DateTime.MinValue;
         public DateTime LastAlgorithmAttemptUtc { get; set; } = DateTime.MinValue;
         public int LastAlgorithmProduced { get; set; }
