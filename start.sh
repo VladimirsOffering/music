@@ -9,6 +9,8 @@ PID_FILE="$STORAGE_DIR/volna.pid"
 LOG_FILE="$STORAGE_DIR/volna.log"
 ENV_FILE="$ROOT/.env"
 DLL="$APP_DIR/bin/Release/net9.0/MusicApp.Api.dll"
+BASE_CONFIG_FILE="$APP_DIR/appsettings.json"
+LOCAL_CONFIG_FILE="$APP_DIR/appsettings.Local.json"
 
 if [ -x "$HOME/.dotnet/dotnet" ]; then
   export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
@@ -55,6 +57,32 @@ load_env_file() {
   done < "$ENV_FILE"
 }
 
+config_extract() {
+  local section="$1" key="$2" pattern="$3" file value
+  for file in "$LOCAL_CONFIG_FILE" "$BASE_CONFIG_FILE"; do
+    [ -f "$file" ] || continue
+    value="$(sed -n "/\"$section\"[[:space:]]*:[[:space:]]*{/,/}/p" "$file" \
+      | sed -n "s/^[[:space:]]*\"$key\"[[:space:]]*:[[:space:]]*$pattern.*/\1/p" \
+      | head -n 1)"
+    if [ -n "$value" ]; then
+      printf '%s' "$value"
+      return 0
+    fi
+  done
+}
+
+config_string() {
+  config_extract "$1" "$2" '"\([^"]*\)"'
+}
+
+config_number() {
+  config_extract "$1" "$2" '\([0-9][0-9]*\)'
+}
+
+config_bool() {
+  config_extract "$1" "$2" '\(true\|false\)'
+}
+
 PROMPT_ANSWER=""
 prompt_value() {
   local label="$1" default_value="$2" input
@@ -96,9 +124,9 @@ configure() {
   echo "Настройка Volna (значения сохраняются в $ENV_FILE)"
   local default_port default_host detected default_opencode answer default_ai
 
-  default_port="${VOLNA_PORT:-5080}"
+  default_port="${VOLNA_PORT:-$CONFIG_PORT}"
   if [[ ! "$default_port" =~ ^[0-9]+$ ]] || [ "$default_port" -lt 1 ] || [ "$default_port" -gt 65535 ]; then
-    default_port="5080"
+    default_port="$CONFIG_PORT"
   fi
   while true; do
     prompt_value "Порт сервера" "$default_port"
@@ -110,7 +138,7 @@ configure() {
     [ -t 0 ] || { VOLNA_PORT="$default_port"; break; }
   done
 
-  default_host="${VOLNA_HOST:-0.0.0.0}"
+  default_host="${VOLNA_HOST:-$CONFIG_HOST}"
   while true; do
     prompt_value "Адрес (0.0.0.0 — доступ по LAN, 127.0.0.1 — только этот ПК)" "$default_host"
     if [[ "$PROMPT_ANSWER" =~ ^[^[:space:]]+$ ]]; then
@@ -122,6 +150,9 @@ configure() {
   done
 
   detected="$(detect_opencode)"
+  if [ -z "${OPENCODE_PATH:-}" ] && [ -n "${CONFIG_OPENCODE_PATH:-}" ] && [ -x "$CONFIG_OPENCODE_PATH" ]; then
+    OPENCODE_PATH="$CONFIG_OPENCODE_PATH"
+  fi
   default_opencode="${OPENCODE_PATH:-$detected}"
   if [ -z "$default_opencode" ]; then
     default_opencode="авто"
@@ -148,6 +179,11 @@ configure() {
   if [ -n "${Recommendation__OpencodeEnabled:-}" ]; then
     case "$(printf '%s' "$Recommendation__OpencodeEnabled" | tr '[:upper:]' '[:lower:]')" in
       true|1|yes) default_ai="y" ;;
+      *) default_ai="n" ;;
+    esac
+  elif [ -n "${CONFIG_OPENCODE_ENABLED:-}" ]; then
+    case "$CONFIG_OPENCODE_ENABLED" in
+      true) default_ai="y" ;;
       *) default_ai="n" ;;
     esac
   elif [ -n "${OPENCODE_PATH:-}" ] || [ -n "$detected" ]; then
@@ -347,13 +383,22 @@ health_ok() {
 }
 
 load_env_file
+CONFIG_PORT="$(config_number Server Port)"
+CONFIG_HOST="$(config_string Server Host)"
+CONFIG_LAN_IP="$(config_string Server LanIp)"
+CONFIG_OPENCODE_PATH="$(config_string Recommendation OpencodePath)"
+CONFIG_OPENCODE_ENABLED="$(config_bool Recommendation OpencodeEnabled)"
+if [ -z "$CONFIG_PORT" ] || [ -z "$CONFIG_HOST" ]; then
+  echo "ERROR: Server.Host и Server.Port должны быть заданы в $BASE_CONFIG_FILE или $LOCAL_CONFIG_FILE." >&2
+  exit 1
+fi
 
 if [ ! -f "$ENV_FILE" ] || [ "$RECONFIGURE" -eq 1 ]; then
   configure
 fi
 
-PORT="${VOLNA_PORT:-5080}"
-HOST="${VOLNA_HOST:-0.0.0.0}"
+PORT="${VOLNA_PORT:-$CONFIG_PORT}"
+HOST="${VOLNA_HOST:-$CONFIG_HOST}"
 export ASPNETCORE_URLS="${ASPNETCORE_URLS:-http://${HOST}:${PORT}}"
 HEALTH_URL="http://127.0.0.1:${PORT}/api/health"
 
@@ -414,7 +459,10 @@ for _ in $(seq 1 60); do
     echo "Volna is running as daemon (PID $PID)."
     echo "Local: http://localhost:${PORT}"
     if [ "$HOST" != "127.0.0.1" ] && [ "$HOST" != "localhost" ]; then
-      LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')" || true
+      LAN_IP="${CONFIG_LAN_IP:-}"
+      if [ -z "$LAN_IP" ]; then
+        LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')" || true
+      fi
       if [ -n "${LAN_IP:-}" ]; then
         echo "LAN:   http://${LAN_IP}:${PORT}"
       fi

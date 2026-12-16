@@ -4,12 +4,12 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using MusicApp.Api.Configuration;
 
 namespace MusicApp.Api.Sources;
 
 public sealed class EdgeYouTubeGateway : IDisposable
 {
-    private const int TabPoolSize = 8;
     private const string ClearExpression = "(() => { window.ytInitialData = null; return true; })()";
     private const string EvaluateExpression =
         "(() => { const d = window.ytInitialData; return d ? JSON.stringify(d) : null; })()";
@@ -25,22 +25,49 @@ public sealed class EdgeYouTubeGateway : IDisposable
     private readonly string? _edgePath;
     private readonly HttpClient _localHttp;
     private readonly SemaphoreSlim _browserLock = new(1, 1);
-    private readonly SemaphoreSlim _tabGate = new(TabPoolSize, TabPoolSize);
+    private readonly SemaphoreSlim _tabGate;
     private readonly Queue<EdgeTab> _tabs = new();
     private readonly object _tabsLock = new();
+    private readonly int _tabPoolSize;
+    private readonly int _startupTimeoutSeconds;
+    private readonly int _browserPollIntervalMs;
+    private readonly int _navigationTimeoutSeconds;
+    private readonly int _oEmbedNavigationTimeoutSeconds;
+    private readonly int _connectTimeoutSeconds;
+    private readonly int _commandTimeoutSeconds;
+    private readonly int _pollIntervalMs;
+    private readonly int _oEmbedPollIntervalMs;
+    private readonly int _keepAliveSeconds;
 
     private Process? _browser;
     private int _port;
     private string? _profileDirectory;
     private bool _disposed;
 
-    public EdgeYouTubeGateway(ILogger<EdgeYouTubeGateway> logger)
+    public EdgeYouTubeGateway(ILogger<EdgeYouTubeGateway> logger, IConfiguration configuration)
     {
         _logger = logger;
-        _edgePath = CandidatePaths.FirstOrDefault(File.Exists);
+        var enabled = configuration.GetBool("YouTube:Edge:Enabled", true);
+        var configuredPath = configuration["YouTube:Edge:ExecutablePath"];
+        _edgePath = enabled
+            ? (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath)
+                ? configuredPath
+                : CandidatePaths.FirstOrDefault(File.Exists))
+            : null;
+        _tabPoolSize = Math.Max(1, configuration.GetInt("YouTube:Edge:TabPoolSize", 8));
+        _startupTimeoutSeconds = configuration.GetInt("YouTube:Edge:StartupTimeoutSeconds", 20);
+        _browserPollIntervalMs = configuration.GetInt("YouTube:Edge:BrowserPollIntervalMilliseconds", 200);
+        _navigationTimeoutSeconds = configuration.GetInt("YouTube:Edge:NavigationTimeoutSeconds", 20);
+        _oEmbedNavigationTimeoutSeconds = configuration.GetInt("YouTube:Edge:OEmbedNavigationTimeoutSeconds", 10);
+        _connectTimeoutSeconds = configuration.GetInt("YouTube:Edge:ConnectTimeoutSeconds", 10);
+        _commandTimeoutSeconds = configuration.GetInt("YouTube:Edge:CommandTimeoutSeconds", 10);
+        _pollIntervalMs = configuration.GetInt("YouTube:Edge:PollIntervalMilliseconds", 100);
+        _oEmbedPollIntervalMs = configuration.GetInt("YouTube:Edge:OEmbedPollIntervalMilliseconds", 50);
+        _keepAliveSeconds = configuration.GetInt("YouTube:Edge:KeepAliveSeconds", 15);
+        _tabGate = new SemaphoreSlim(_tabPoolSize, _tabPoolSize);
         _localHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false })
         {
-            Timeout = TimeSpan.FromSeconds(5)
+            Timeout = TimeSpan.FromSeconds(configuration.GetDouble("YouTube:Edge:LocalHttpTimeoutSeconds", 5))
         };
     }
 
@@ -200,7 +227,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
             _browser = Process.Start(startInfo)
                        ?? throw new InvalidOperationException("Не удалось запустить Microsoft Edge.");
 
-            var deadline = DateTime.UtcNow.AddSeconds(20);
+            var deadline = DateTime.UtcNow.AddSeconds(_startupTimeoutSeconds);
             var ready = false;
             while (DateTime.UtcNow < deadline)
             {
@@ -228,12 +255,12 @@ public sealed class EdgeYouTubeGateway : IDisposable
                 {
                 }
 
-                await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_browserPollIntervalMs, cancellationToken).ConfigureAwait(false);
             }
 
             if (!ready)
             {
-                throw new TimeoutException("Microsoft Edge не запустился за 20 секунд.");
+                throw new TimeoutException($"Microsoft Edge не запустился за {_startupTimeoutSeconds} секунд.");
             }
 
             await InitializeTabPoolAsync(cancellationToken).ConfigureAwait(false);
@@ -258,7 +285,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
             pool.Add(pages[0]);
         }
 
-        while (pool.Count < TabPoolSize)
+        while (pool.Count < _tabPoolSize)
         {
             pool.Add(await CreateBlankTabAsync(cancellationToken).ConfigureAwait(false));
         }
@@ -290,7 +317,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
     {
         lock (_tabsLock)
         {
-            if (_tabs.Count < TabPoolSize)
+            if (_tabs.Count < _tabPoolSize)
             {
                 _tabs.Enqueue(tab);
                 return;
@@ -394,16 +421,16 @@ public sealed class EdgeYouTubeGateway : IDisposable
         }
     }
 
-    private static async Task<string> NavigateAndReadAsync(
+    private async Task<string> NavigateAndReadAsync(
         EdgeTab tab,
         string url,
         CancellationToken cancellationToken)
     {
         using var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(_keepAliveSeconds);
         using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            connectCts.CancelAfter(TimeSpan.FromSeconds(10));
+            connectCts.CancelAfter(TimeSpan.FromSeconds(_connectTimeoutSeconds));
             await socket.ConnectAsync(new Uri(tab.WebSocketUrl), connectCts.Token).ConfigureAwait(false);
         }
 
@@ -438,7 +465,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
             throw new InvalidOperationException("Edge не смог начать загрузку страницы YouTube.");
         }
 
-        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var deadline = DateTime.UtcNow.AddSeconds(_navigationTimeoutSeconds);
         string? lastData = null;
 
         while (DateTime.UtcNow < deadline)
@@ -460,7 +487,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
             }
             catch (Exception ex) when (ex is WebSocketException or JsonException or InvalidOperationException or IOException)
             {
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_pollIntervalMs, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -474,7 +501,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
                 }
             }
 
-            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_pollIntervalMs, cancellationToken).ConfigureAwait(false);
         }
 
         if (lastData is not null)
@@ -485,16 +512,16 @@ public sealed class EdgeYouTubeGateway : IDisposable
         throw new TimeoutException("Edge не дождался результатов поиска YouTube.");
     }
 
-    private static async Task<string> NavigateAndReadBodyAsync(
+    private async Task<string> NavigateAndReadBodyAsync(
         EdgeTab tab,
         string url,
         CancellationToken cancellationToken)
     {
         using var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(_keepAliveSeconds);
         using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            connectCts.CancelAfter(TimeSpan.FromSeconds(10));
+            connectCts.CancelAfter(TimeSpan.FromSeconds(_connectTimeoutSeconds));
             await socket.ConnectAsync(new Uri(tab.WebSocketUrl), connectCts.Token).ConfigureAwait(false);
         }
 
@@ -515,7 +542,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
 
         const string expression =
             "JSON.stringify({ url: location.href, ready: document.readyState, body: document.body ? document.body.innerText : '' })";
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddSeconds(_oEmbedNavigationTimeoutSeconds);
 
         while (DateTime.UtcNow < deadline)
         {
@@ -536,7 +563,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
             }
             catch (Exception ex) when (ex is WebSocketException or JsonException or InvalidOperationException or IOException)
             {
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_oEmbedPollIntervalMs, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -566,13 +593,13 @@ public sealed class EdgeYouTubeGateway : IDisposable
                 }
             }
 
-            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_oEmbedPollIntervalMs, cancellationToken).ConfigureAwait(false);
         }
 
         return string.Empty;
     }
 
-    private static async Task<string?> EvaluateAsync(
+    private async Task<string?> EvaluateAsync(
         ClientWebSocket socket,
         int requestId,
         string expression,
@@ -606,7 +633,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
         return null;
     }
 
-    private static async Task<JsonElement?> SendCommandAsync(
+    private async Task<JsonElement?> SendCommandAsync(
         ClientWebSocket socket,
         int requestId,
         string method,
@@ -626,7 +653,7 @@ public sealed class EdgeYouTubeGateway : IDisposable
 
         var buffer = new byte[64 * 1024];
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(_commandTimeoutSeconds));
 
         while (true)
         {

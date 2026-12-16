@@ -3,6 +3,34 @@ setlocal EnableExtensions
 title Volna Launcher
 cd /d "%~dp0"
 
+set "BASE_CONFIG=%~dp0backend\MusicApp.Api\appsettings.json"
+set "LOCAL_CONFIG=%~dp0backend\MusicApp.Api\appsettings.Local.json"
+for /f "usebackq tokens=1,2,3 delims=;" %%a in (`powershell -NoProfile -Command "$b = Get-Content -Raw -LiteralPath '%BASE_CONFIG%' | ConvertFrom-Json; $l = $null; if (Test-Path -LiteralPath '%LOCAL_CONFIG%') { $l = Get-Content -Raw -LiteralPath '%LOCAL_CONFIG%' | ConvertFrom-Json }; $h = if ($l -and $l.Server -and $l.Server.Host) { $l.Server.Host } else { $b.Server.Host }; $p = if ($l -and $l.Server -and $l.Server.Port) { $l.Server.Port } else { $b.Server.Port }; $ip = if ($l -and $l.Server -and $l.Server.LanIp) { $l.Server.LanIp } else { $b.Server.LanIp }; Write-Output ($h + ';' + $p + ';' + $ip)"`) do (
+  set "SERVER_HOST=%%a"
+  set "SERVER_PORT=%%b"
+  set "LAN_IP=%%c"
+)
+
+if not defined SERVER_HOST (
+  echo [ERROR] Server.Host is not configured in %BASE_CONFIG%.
+  pause
+  exit /b 1
+)
+if not defined SERVER_PORT (
+  echo [ERROR] Server.Port is not configured in %BASE_CONFIG%.
+  pause
+  exit /b 1
+)
+if not defined LAN_IP set "LAN_IP=YOUR_LAN_IP"
+
+set "LOCAL_HOST=%SERVER_HOST%"
+if "%SERVER_HOST%"=="0.0.0.0" set "LOCAL_HOST=localhost"
+if "%SERVER_HOST%"=="::" set "LOCAL_HOST=localhost"
+if "%SERVER_HOST%"=="*" set "LOCAL_HOST=localhost"
+if "%SERVER_HOST%"=="+" set "LOCAL_HOST=localhost"
+set "LOCAL_URL=http://%LOCAL_HOST%:%SERVER_PORT%"
+set "HEALTH_URL=%LOCAL_URL%/api/health"
+
 where dotnet >nul 2>nul
 if errorlevel 1 (
   echo [ERROR] dotnet was not found. Install .NET SDK 9: https://dotnet.microsoft.com/download
@@ -24,9 +52,9 @@ if errorlevel 1 (
   exit /b 1
 )
 
-call :is_up "http://localhost:5080/api/health"
+call :is_up "%HEALTH_URL%"
 if not errorlevel 1 (
-  echo Volna is already running at http://localhost:5080
+  echo Volna is already running at %LOCAL_URL%
   goto open_app
 )
 
@@ -54,34 +82,34 @@ if errorlevel 1 (
 )
 popd
 
-echo [3/3] Starting backend on http://0.0.0.0:5080 ...
+echo [3/3] Starting backend on http://%SERVER_HOST%:%SERVER_PORT% ...
 start "Volna Backend" /D "%~dp0" cmd /k dotnet run --project backend\MusicApp.Api\MusicApp.Api.csproj
 set /a attempts=0
 :wait_backend
 set /a attempts+=1
-call :is_up "http://localhost:5080/api/health"
+call :is_up "%HEALTH_URL%"
 if not errorlevel 1 goto open_app
 if %attempts% geq 120 (
   echo [ERROR] Backend did not respond in 120 seconds. Check the "Volna Backend" window.
   pause
   exit /b 1
 )
-ping -n 2 127.0.0.1 >nul
+timeout /t 1 /nobreak >nul
 goto wait_backend
 
 :open_app
 echo.
 echo ============================================================
-echo  Volna is running: http://localhost:5080
-echo  Local network:    http://YOUR_LAN_IP:5080
+echo  Volna is running: %LOCAL_URL%
+echo  Local network:    http://%LAN_IP%:%SERVER_PORT%
 echo  Keep the "Volna Backend" window open.
 echo  To stop the app, close that window or run stop.bat.
 echo ============================================================
 echo.
 if /i "%~1"=="--no-browser" goto skip_browser
-start "" "http://localhost:5080"
+start "" "%LOCAL_URL%"
 :skip_browser
-ping -n 3 127.0.0.1 >nul
+timeout /t 2 /nobreak >nul
 exit /b 0
 
 :is_up

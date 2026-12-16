@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Contracts;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
@@ -10,15 +11,19 @@ namespace MusicApp.Api.Services;
 public sealed class CatalogService(
     AppDbContext db,
     IEnumerable<IMusicSource> sources,
-    ILogger<CatalogService> logger)
+    ILogger<CatalogService> logger,
+    IConfiguration configuration)
 {
-    private static readonly TimeSpan InternetArchiveTtl = TimeSpan.FromHours(24);
-    private static readonly TimeSpan YouTubeTtl = TimeSpan.FromHours(12);
-    private static readonly TimeSpan RetryAfterError = TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _internetArchiveTtl = TimeSpan.FromHours(configuration.GetDouble("Catalog:InternetArchiveTtlHours", 24));
+    private readonly TimeSpan _youTubeTtl = TimeSpan.FromHours(configuration.GetDouble("Catalog:YouTubeTtlHours", 12));
+    private readonly TimeSpan _retryAfterError = TimeSpan.FromMinutes(configuration.GetDouble("Catalog:RetryAfterErrorMinutes", 5));
+    private readonly int _poolLimit = configuration.GetInt("Catalog:PoolLimit", 30);
+    private readonly int _searchLimitPerSource = configuration.GetInt("Catalog:SearchLimitPerSource", 25);
+    private readonly int _maxParallelFetches = Math.Max(1, configuration.GetInt("Catalog:MaxParallelFetches", 4));
+    private readonly int _defaultLimit = configuration.GetInt("Catalog:DefaultLimit", 40);
+    private readonly int _maxLimit = configuration.GetInt("Catalog:MaxLimit", 100);
 
-    private const int PoolLimit = 30;
-    private const int SearchLimitPerSource = 25;
-    private const int MaxParallelFetches = 4;
+    public int DefaultLimit => _defaultLimit;
 
     private readonly Dictionary<MusicSource, IMusicSource> _sources = sources.ToDictionary(x => x.Source);
 
@@ -33,7 +38,7 @@ public sealed class CatalogService(
         var genre = GenreCatalog.Find(genreSlug)
                     ?? throw new ArgumentException("Неизвестный жанр.");
 
-        limit = Math.Clamp(limit <= 0 ? 40 : limit, 1, 100);
+        limit = Math.Clamp(limit <= 0 ? _defaultLimit : limit, 1, _maxLimit);
         offset = Math.Max(0, offset);
 
         var warnings = await SyncGenresAsync(selectedSources, [genre], force: false, cancellationToken);
@@ -87,7 +92,7 @@ public sealed class CatalogService(
 
             try
             {
-                var result = await source.SearchAsync(trimmed, SearchLimitPerSource, cancellationToken);
+                var result = await source.SearchAsync(trimmed, _searchLimitPerSource, cancellationToken);
                 if (result.Warnings is { Count: > 0 })
                 {
                     foreach (var warning in result.Warnings)
@@ -286,13 +291,13 @@ public sealed class CatalogService(
                 return true;
             }
 
-            var ttl = source == MusicSource.InternetArchive ? InternetArchiveTtl : YouTubeTtl;
+            var ttl = source == MusicSource.InternetArchive ? _internetArchiveTtl : _youTubeTtl;
             if (now - state.LastSyncedAt >= ttl)
             {
                 return true;
             }
 
-            return state.LastError is not null && now - state.LastSyncedAt >= RetryAfterError;
+            return state.LastError is not null && now - state.LastSyncedAt >= _retryAfterError;
         }
 
         foreach (var sourceKey in MusicSources.Split(selectedSources))
@@ -340,7 +345,7 @@ public sealed class CatalogService(
                 continue;
             }
 
-            using var gate = new SemaphoreSlim(MaxParallelFetches);
+            using var gate = new SemaphoreSlim(_maxParallelFetches);
             var tasks = pending.Select(async genre =>
             {
                 await gate.WaitAsync(cancellationToken);
@@ -376,14 +381,14 @@ public sealed class CatalogService(
         return warnings;
     }
 
-    private static async Task<FetchOutcome> FetchSafeAsync(
+    private async Task<FetchOutcome> FetchSafeAsync(
         IMusicSource source,
         string genreSlug,
         CancellationToken cancellationToken)
     {
         try
         {
-            var result = await source.GetGenreTracksAsync(genreSlug, PoolLimit, cancellationToken);
+            var result = await source.GetGenreTracksAsync(genreSlug, _poolLimit, cancellationToken);
             return new FetchOutcome(result, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

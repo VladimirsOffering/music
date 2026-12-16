@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
 
@@ -24,7 +25,7 @@ public sealed partial class ProfileResolutionMiddleware(
     public const string HeaderName = "X-Profile-Id";
     public const int LegacyUserId = 1;
 
-    public async Task InvokeAsync(HttpContext context, AppDbContext db)
+    public async Task InvokeAsync(HttpContext context, AppDbContext db, IConfiguration configuration)
     {
         if (!context.Request.Path.StartsWithSegments("/api"))
         {
@@ -32,10 +33,13 @@ public sealed partial class ProfileResolutionMiddleware(
             return;
         }
 
+        var cookieName = configuration["Profile:CookieName"] ?? CookieName;
+        var headerName = configuration["Profile:HeaderName"] ?? HeaderName;
+        var cookieMaxAgeDays = configuration.GetInt("Profile:CookieMaxAgeDays", 365);
         var cancellationToken = context.RequestAborted;
-        var headerValue = context.Request.Headers[HeaderName].FirstOrDefault()?.Trim();
+        var headerValue = context.Request.Headers[headerName].FirstOrDefault()?.Trim();
         var headerProvided = !string.IsNullOrWhiteSpace(headerValue);
-        var cookieValue = context.Request.Cookies[CookieName]?.Trim();
+        var cookieValue = context.Request.Cookies[cookieName]?.Trim();
         var token = headerProvided ? headerValue : cookieValue;
 
         User? user = null;
@@ -110,13 +114,13 @@ public sealed partial class ProfileResolutionMiddleware(
 
         if (!string.Equals(cookieValue, user.ProfileKey, StringComparison.Ordinal))
         {
-            context.Response.Cookies.Append(CookieName, user.ProfileKey, new CookieOptions
+            context.Response.Cookies.Append(cookieName, user.ProfileKey, new CookieOptions
             {
                 HttpOnly = true,
                 IsEssential = true,
                 SameSite = SameSiteMode.Lax,
                 Path = "/",
-                MaxAge = TimeSpan.FromDays(365)
+                MaxAge = TimeSpan.FromDays(cookieMaxAgeDays)
             });
         }
 

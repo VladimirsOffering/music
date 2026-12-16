@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Contracts;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
@@ -13,14 +14,19 @@ public sealed class RadioService(
     RecommendationFeedService feed,
     TrackResolverService resolver,
     RadioRecommendationEngine engine,
-    ILogger<RadioService> logger)
+    ILogger<RadioService> logger,
+    IConfiguration configuration)
 {
-    public const int BatchSize = 10;
+    public const int DefaultBatchSize = 10;
 
-    private const int ResolveConcurrency = 8;
-    private const int MaxResolveAttemptsFactor = 4;
-    private const int MaxResolveAttemptsMinimum = 12;
-    private const double DefaultNewShare = 0.6;
+    private readonly int _batchSize = configuration.GetInt("Radio:BatchSize", DefaultBatchSize);
+    private readonly int _resolveConcurrency = Math.Max(1, configuration.GetInt("Radio:ResolveConcurrency", 8));
+    private readonly int _maxResolveAttemptsFactor = configuration.GetInt("Radio:MaxResolveAttemptsFactor", 4);
+    private readonly int _maxResolveAttemptsMinimum = configuration.GetInt("Radio:MaxResolveAttemptsMinimum", 12);
+    private readonly double _defaultNewShare = configuration.GetDouble("Radio:DefaultNewShare", 0.6);
+    private readonly string[] _initialGenres = configuration.GetStringArray(
+        "Radio:InitialGenres",
+        ["russian", "pop", "rock", "hip-hop", "electronic", "rnb-soul", "jazz"]);
 
     public async Task<RadioStartResponse> StartAsync(
         MusicSource selectedSources,
@@ -55,7 +61,7 @@ public sealed class RadioService(
         var resolved = await ResolveBatchAsync(
             selectedSources,
             userId,
-            BatchSize,
+            _batchSize,
             new HashSet<int>(),
             ratio,
             cancellationToken);
@@ -108,18 +114,18 @@ public sealed class RadioService(
         var resolved = await ResolveBatchAsync(
             session.Sources,
             userId,
-            BatchSize,
+            _batchSize,
             existingIds,
             ratio,
             cancellationToken);
 
-        if (resolved.Count < BatchSize)
+        if (resolved.Count < _batchSize)
         {
             warnings.AddRange(await catalog.EnsureAllGenrePoolsAsync(session.Sources, force: false, cancellationToken));
             var more = await ResolveBatchAsync(
                 session.Sources,
                 userId,
-                BatchSize - resolved.Count,
+                _batchSize - resolved.Count,
                 existingIds,
                 ratio,
                 cancellationToken);
@@ -276,7 +282,7 @@ public sealed class RadioService(
             return;
         }
 
-        using var gate = new SemaphoreSlim(ResolveConcurrency);
+        using var gate = new SemaphoreSlim(_resolveConcurrency);
         var tasks = work.Select(async trackId =>
         {
             await gate.WaitAsync(cancellationToken);
@@ -334,8 +340,8 @@ public sealed class RadioService(
         }
 
         var attempts = 0;
-        var maxAttempts = Math.Max(count * MaxResolveAttemptsFactor, MaxResolveAttemptsMinimum);
-        using var gate = new SemaphoreSlim(ResolveConcurrency);
+        var maxAttempts = Math.Max(count * _maxResolveAttemptsFactor, _maxResolveAttemptsMinimum);
+        using var gate = new SemaphoreSlim(_resolveConcurrency);
 
         while (result.Count < count && attempts < maxAttempts)
         {
@@ -398,21 +404,20 @@ public sealed class RadioService(
         return result;
     }
 
-    private static double NormalizeNewShare(double? value)
+    private double NormalizeNewShare(double? value)
     {
         if (value is null || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
         {
-            return DefaultNewShare;
+            return _defaultNewShare;
         }
 
         var normalized = value.Value > 1 ? value.Value / 100.0 : value.Value;
         return Math.Clamp(normalized, 0, 1);
     }
 
-    private static IReadOnlyList<string> BuildInitialGenreSet(TasteProfile profile)
+    private IReadOnlyList<string> BuildInitialGenreSet(TasteProfile profile)
     {
-        string[] seeds = ["russian", "pop", "rock", "hip-hop", "electronic", "rnb-soul", "jazz"];
-        var genres = new List<string>(seeds);
+        var genres = new List<string>(_initialGenres);
         var favoriteGenres = profile.GenreAffinity
             .Where(pair => pair.Value > 0 && pair.Key != GenreCatalog.OtherSlug)
             .OrderByDescending(pair => pair.Value)

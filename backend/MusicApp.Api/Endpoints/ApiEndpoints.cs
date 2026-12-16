@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Contracts;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
@@ -109,7 +110,7 @@ public static class ApiEndpoints
             var response = await catalog.GetCatalogAsync(
                 slug,
                 MusicSources.ParseList(sources),
-                limit ?? 40,
+                limit ?? catalog.DefaultLimit,
                 offset ?? 0,
                 currentUser.UserId,
                 cancellationToken);
@@ -300,6 +301,7 @@ public static class ApiEndpoints
         api.MapPost("/tracks/{id:int}/unplayable", async (
             int id,
             AppDbContext db,
+            IConfiguration configuration,
             CancellationToken cancellationToken) =>
         {
             var track = await db.Tracks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
@@ -308,7 +310,8 @@ public static class ApiEndpoints
                 return Results.NotFound(new { error = "Трек не найден." });
             }
 
-            track.UnavailableUntil = DateTime.UtcNow.AddHours(24);
+            track.UnavailableUntil = DateTime.UtcNow.AddHours(
+                configuration.GetDouble("Catalog:UnavailableHours", 24));
             await db.SaveChangesAsync(cancellationToken);
             return Results.NoContent();
         });

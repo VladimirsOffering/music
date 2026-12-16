@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
 using MusicApp.Api.Recommendations;
@@ -8,11 +9,17 @@ namespace MusicApp.Api.Services;
 
 public sealed class RecommendationFeedService
 {
-    private const int TargetBufferSize = 100;
-    private const int OpencodeQueryCount = 10;
-    private const int OpencodeLowWatermark = 15;
-    private const int RecentLimit = 500;
-    private const int RecentQueryLimit = 80;
+    private readonly int _targetBufferSize = 100;
+    private readonly int _opencodeQueryCount = 10;
+    private readonly int _opencodeLowWatermark = 15;
+    private readonly int _recentLimit = 500;
+    private readonly int _recentQueryLimit = 80;
+    private readonly int _likedRecentLimit = 80;
+    private readonly TimeSpan _algorithmRetryDelay = TimeSpan.FromMilliseconds(750);
+    private readonly int _russianQuotaDivisor = 8;
+    private readonly int _opencodeCooldownPartialSeconds = 30;
+    private readonly int _opencodeCooldownEmptySeconds = 45;
+    private readonly int _opencodeErrorCooldownSeconds = 60;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly RadioRecommendationEngine _engine;
@@ -40,6 +47,18 @@ public sealed class RecommendationFeedService
         _opencodeQueries = opencodeQueries;
         _opencodeUsage = opencodeUsage;
         _logger = logger;
+        _targetBufferSize = configuration.GetInt("Recommendation:TargetBufferSize", 100);
+        _opencodeQueryCount = configuration.GetInt("Recommendation:OpencodeQueryCount", 10);
+        _opencodeLowWatermark = configuration.GetInt("Recommendation:OpencodeLowWatermark", 15);
+        _recentLimit = configuration.GetInt("Recommendation:RecentLimit", 500);
+        _recentQueryLimit = configuration.GetInt("Recommendation:RecentQueryLimit", 80);
+        _likedRecentLimit = configuration.GetInt("Recommendation:LikedRecentLimit", 80);
+        _algorithmRetryDelay = TimeSpan.FromMilliseconds(
+            configuration.GetDouble("Recommendation:AlgorithmRetryDelayMilliseconds", 750));
+        _russianQuotaDivisor = Math.Max(1, configuration.GetInt("Recommendation:RussianQuotaDivisor", 8));
+        _opencodeCooldownPartialSeconds = configuration.GetInt("Recommendation:OpencodeCooldownPartialSeconds", 30);
+        _opencodeCooldownEmptySeconds = configuration.GetInt("Recommendation:OpencodeCooldownEmptySeconds", 45);
+        _opencodeErrorCooldownSeconds = configuration.GetInt("Recommendation:OpencodeErrorCooldownSeconds", 60);
         var enabledValue = configuration["Recommendation:OpencodeEnabled"];
         _opencodeEnabled = !string.Equals(enabledValue, "false", StringComparison.OrdinalIgnoreCase) &&
                            !string.Equals(enabledValue, "0", StringComparison.Ordinal);
@@ -69,7 +88,7 @@ public sealed class RecommendationFeedService
                 state.Buffer.RemoveAt(0);
                 taken.Add(candidate);
                 state.Recent.Enqueue(candidate.Key);
-                while (state.Recent.Count > RecentLimit)
+                while (state.Recent.Count > _recentLimit)
                 {
                     var oldKey = state.Recent.Dequeue();
                     if (!state.Buffer.Any(item => item.Key == oldKey))
@@ -196,7 +215,7 @@ public sealed class RecommendationFeedService
                     key,
                     track.Id));
                 state.LikedRecent.Enqueue(track.Id);
-                while (state.LikedRecent.Count > 80)
+                while (state.LikedRecent.Count > _likedRecentLimit)
                 {
                     state.LikedRecent.Dequeue();
                 }
@@ -216,7 +235,7 @@ public sealed class RecommendationFeedService
         MusicSource selectedSources,
         CancellationToken cancellationToken)
     {
-        var needed = TargetBufferSize - state.Buffer.Count;
+        var needed = _targetBufferSize - state.Buffer.Count;
         if (needed <= 0)
         {
             return;
@@ -224,7 +243,7 @@ public sealed class RecommendationFeedService
 
         var now = DateTime.UtcNow;
         if (state.LastAlgorithmProduced == 0 &&
-            now - state.LastAlgorithmAttemptUtc < TimeSpan.FromMilliseconds(750))
+            now - state.LastAlgorithmAttemptUtc < _algorithmRetryDelay)
         {
             return;
         }
@@ -256,7 +275,7 @@ public sealed class RecommendationFeedService
 
         var trackById = unseenTracks.ToDictionary(track => track.Id);
         var features = unseenTracks.Select(RadioService.ToFeatures).ToList();
-        var russianQuota = Math.Max(1, needed / 8);
+        var russianQuota = Math.Max(1, needed / _russianQuotaDivisor);
         var chosen = _engine.GenerateBatch(
             features,
             feedback,
@@ -309,7 +328,7 @@ public sealed class RecommendationFeedService
         }
 
         var opencodeCount = state.Buffer.Count(candidate => candidate.Origin == "opencode");
-        if (opencodeCount >= OpencodeLowWatermark)
+        if (opencodeCount >= _opencodeLowWatermark)
         {
             return;
         }
@@ -351,7 +370,7 @@ public sealed class RecommendationFeedService
                 plan = await _opencode.GenerateQueriesAsync(
                     tasteSummary,
                     excludedQueries,
-                    OpencodeQueryCount,
+                    _opencodeQueryCount,
                     extraPrompt,
                     CancellationToken.None);
             }
@@ -393,7 +412,7 @@ public sealed class RecommendationFeedService
                     }
 
                     state.RecentQueries.Enqueue(normalized);
-                    while (state.RecentQueries.Count > RecentQueryLimit)
+                    while (state.RecentQueries.Count > _recentQueryLimit)
                     {
                         state.RecentQueries.Dequeue();
                     }
@@ -404,7 +423,7 @@ public sealed class RecommendationFeedService
                     state.Buffer.InsertRange(0, newCandidates);
                 }
 
-                while (state.Buffer.Count > TargetBufferSize)
+                while (state.Buffer.Count > _targetBufferSize)
                 {
                     var removed = state.Buffer[^1];
                     state.Buffer.RemoveAt(state.Buffer.Count - 1);
@@ -414,9 +433,9 @@ public sealed class RecommendationFeedService
                     }
                 }
 
-                state.OpencodeCooldownUntil = added >= OpencodeLowWatermark
+                state.OpencodeCooldownUntil = added >= _opencodeLowWatermark
                     ? DateTime.MinValue
-                    : DateTime.UtcNow.AddSeconds(added > 0 ? 30 : 45);
+                    : DateTime.UtcNow.AddSeconds(added > 0 ? _opencodeCooldownPartialSeconds : _opencodeCooldownEmptySeconds);
             }
             finally
             {
@@ -426,7 +445,7 @@ public sealed class RecommendationFeedService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "opencode recommendation batch failed");
-            state.OpencodeCooldownUntil = DateTime.UtcNow.AddSeconds(60);
+            state.OpencodeCooldownUntil = DateTime.UtcNow.AddSeconds(_opencodeErrorCooldownSeconds);
         }
         finally
         {

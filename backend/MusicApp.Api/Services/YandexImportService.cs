@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Contracts;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
@@ -14,11 +15,13 @@ public sealed partial class YandexImportService(
     YouTubeSource youtube,
     CatalogService catalog,
     AppDbContext db,
-    ILogger<YandexImportService> logger)
+    ILogger<YandexImportService> logger,
+    IConfiguration configuration)
 {
-    private const double MatchThreshold = 0.55;
-    private const int SearchLimit = 6;
-    private const int ParallelSearches = 4;
+    private readonly double _matchThreshold = configuration.GetDouble("Import:MatchThreshold", 0.55);
+    private readonly int _searchLimit = configuration.GetInt("Import:SearchLimit", 6);
+    private readonly int _parallelSearches = Math.Max(1, configuration.GetInt("Import:ParallelSearches", 4));
+    private readonly int _candidateLimit = Math.Max(1, configuration.GetInt("Import:CandidateLimit", 4));
 
     public async Task<YandexImportResponse> ImportAsync(
         string? url,
@@ -59,7 +62,7 @@ public sealed partial class YandexImportService(
 
         try
         {
-            var probe = await youtube.SearchAsync(BuildQuery(tracks[0]), SearchLimit, cancellationToken);
+            var probe = await youtube.SearchAsync(BuildQuery(tracks[0]), _searchLimit, cancellationToken);
             resolved[0] = await ResolveTrackAsync(tracks[0], probe.Tracks, cancellationToken);
             if (resolved[0] is null)
             {
@@ -78,14 +81,14 @@ public sealed partial class YandexImportService(
                 503);
         }
 
-        using var gate = new SemaphoreSlim(ParallelSearches);
+        using var gate = new SemaphoreSlim(_parallelSearches);
         var tasks = tracks.Skip(1).Select(async (track, offset) =>
         {
             var index = offset + 1;
             await gate.WaitAsync(cancellationToken);
             try
             {
-                var result = await youtube.SearchAsync(BuildQuery(track), SearchLimit, cancellationToken);
+                var result = await youtube.SearchAsync(BuildQuery(track), _searchLimit, cancellationToken);
                 resolved[index] = await ResolveTrackAsync(track, result.Tracks, cancellationToken);
                 if (resolved[index] is null)
                 {
@@ -209,9 +212,9 @@ public sealed partial class YandexImportService(
     {
         var scored = candidates
             .Select(candidate => new { Track = candidate, Score = MatchScore(track, candidate) })
-            .Where(item => item.Score >= MatchThreshold)
+            .Where(item => item.Score >= _matchThreshold)
             .OrderByDescending(item => item.Score)
-            .Take(4)
+            .Take(_candidateLimit)
             .ToList();
 
         foreach (var item in scored)

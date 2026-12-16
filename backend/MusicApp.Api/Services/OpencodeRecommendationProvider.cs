@@ -44,7 +44,7 @@ public sealed partial class OpencodeRecommendationProvider
         _timeoutSeconds = int.TryParse(configuration["Recommendation:OpencodeTimeoutSeconds"], out var timeout) && timeout > 0
             ? timeout
             : 90;
-        _executablePath = FindExecutable();
+        _executablePath = FindExecutable(configuration["Recommendation:OpencodePath"]);
     }
 
     public bool IsAvailable => _executablePath is not null;
@@ -578,8 +578,13 @@ public sealed partial class OpencodeRecommendationProvider
         return -1;
     }
 
-    private static string? FindExecutable()
+    private static string? FindExecutable(string? configuredPath)
     {
+        if (IsExecutable(configuredPath))
+        {
+            return configuredPath;
+        }
+
         var configured = Environment.GetEnvironmentVariable("OPENCODE_PATH");
         if (IsExecutable(configured))
         {

@@ -18,6 +18,21 @@ public sealed record RadioHistory(IReadOnlyList<TrackFeatures> RecentTracks);
 
 public sealed record GenreQuota(string Genre, int MinimumPerBatch);
 
+public sealed record RadioRecommendationOptions(
+    double GenreWeight = 0.28,
+    double TagWeight = 0.15,
+    double ArtistWeight = 0.15,
+    double BpmWeight = 0.03,
+    double KeyWeight = 0.02,
+    double PopularityWeight = 0.42,
+    double NegativeAffinityPopularityFactor = 0.2,
+    double ExplorationPopularityFloor = 0.5,
+    int RecentArtistWindow = 5,
+    int GenreTailWindow = 2,
+    int ExplorationSkipTop = 3,
+    int ExplorationPoolLimit = 4,
+    double YouTubeSourceShare = 0.85);
+
 public sealed class TasteProfile
 {
     public int FeedbackCount { get; init; }
@@ -32,18 +47,37 @@ public sealed class TasteProfile
 
 public sealed class RadioRecommendationEngine
 {
-    private const double GenreWeight = 0.28;
-    private const double TagWeight = 0.15;
-    private const double ArtistWeight = 0.15;
-    private const double BpmWeight = 0.03;
-    private const double KeyWeight = 0.02;
-    private const double PopularityWeight = 0.42;
-    private const double NegativeAffinityPopularityFactor = 0.2;
-    private const double ExplorationPopularityFloor = 0.5;
+    private readonly double _genreWeight;
+    private readonly double _tagWeight;
+    private readonly double _artistWeight;
+    private readonly double _bpmWeight;
+    private readonly double _keyWeight;
+    private readonly double _popularityWeight;
+    private readonly double _negativeAffinityPopularityFactor;
+    private readonly double _explorationPopularityFloor;
+    private readonly int _recentArtistWindow;
+    private readonly int _genreTailWindow;
+    private readonly int _explorationSkipTop;
+    private readonly int _explorationPoolLimit;
+    private readonly double _youTubeSourceShare;
 
-    public RadioRecommendationEngine(double explorationRate = 0.2)
+    public RadioRecommendationEngine(double explorationRate = 0.2, RadioRecommendationOptions? options = null)
     {
         ExplorationRate = Math.Clamp(explorationRate, 0, 1);
+        var resolved = options ?? new RadioRecommendationOptions();
+        _genreWeight = resolved.GenreWeight;
+        _tagWeight = resolved.TagWeight;
+        _artistWeight = resolved.ArtistWeight;
+        _bpmWeight = resolved.BpmWeight;
+        _keyWeight = resolved.KeyWeight;
+        _popularityWeight = resolved.PopularityWeight;
+        _negativeAffinityPopularityFactor = resolved.NegativeAffinityPopularityFactor;
+        _explorationPopularityFloor = resolved.ExplorationPopularityFloor;
+        _recentArtistWindow = Math.Max(0, resolved.RecentArtistWindow);
+        _genreTailWindow = Math.Max(0, resolved.GenreTailWindow);
+        _explorationSkipTop = Math.Max(0, resolved.ExplorationSkipTop);
+        _explorationPoolLimit = Math.Max(0, resolved.ExplorationPoolLimit);
+        _youTubeSourceShare = Math.Clamp(resolved.YouTubeSourceShare, 0, 1);
     }
 
     public double ExplorationRate { get; }
@@ -151,10 +185,10 @@ public sealed class RadioRecommendationEngine
         var recentArtists = history.RecentTracks
             .Where(t => !string.IsNullOrWhiteSpace(t.ArtistKey))
             .Select(t => t.ArtistKey)
-            .TakeLast(5)
+            .TakeLast(_recentArtistWindow)
             .ToList();
         var genreTail = history.RecentTracks
-            .TakeLast(2)
+            .TakeLast(_genreTailWindow)
             .Select(t => PrimaryGenre(t))
             .ToList();
         var sourceList = MusicSources.Split(sources);
@@ -196,14 +230,14 @@ public sealed class RadioRecommendationEngine
             var explore = rng.NextDouble() < ExplorationRate && eligible.Count > 2;
             if (explore)
             {
-                var cutoff = Math.Min(3, eligible.Count - 1);
+                var cutoff = Math.Min(_explorationSkipTop, eligible.Count - 1);
                 var explorationPool = eligible
                     .Where(candidate =>
                         rankByTrack.GetValueOrDefault(candidate.Features.TrackId) >= cutoff &&
-                        candidate.Popularity >= ExplorationPopularityFloor)
+                        candidate.Popularity >= _explorationPopularityFloor)
                     .OrderByDescending(candidate => candidate.Popularity)
                     .ThenByDescending(candidate => candidate.Score)
-                    .Take(4)
+                    .Take(_explorationPoolLimit)
                     .ToList();
                 if (explorationPool.Count > 0)
                 {
@@ -219,14 +253,14 @@ public sealed class RadioRecommendationEngine
             if (!string.IsNullOrWhiteSpace(pick.Features.ArtistKey))
             {
                 recentArtists.Add(pick.Features.ArtistKey);
-                if (recentArtists.Count > 5)
+                while (recentArtists.Count > _recentArtistWindow)
                 {
                     recentArtists.RemoveAt(0);
                 }
             }
 
             genreTail.Add(PrimaryGenre(pick.Features));
-            if (genreTail.Count > 2)
+            while (genreTail.Count > _genreTailWindow)
             {
                 genreTail.RemoveAt(0);
             }
@@ -237,7 +271,7 @@ public sealed class RadioRecommendationEngine
         return selected;
     }
 
-    private static Dictionary<MusicSource, int> BuildSourceCaps(
+    private Dictionary<MusicSource, int> BuildSourceCaps(
         IReadOnlyList<MusicSource> sourceList,
         int count)
     {
@@ -254,7 +288,7 @@ public sealed class RadioRecommendationEngine
 
         if (sourceList.Contains(MusicSource.YouTube))
         {
-            var youtubeCap = Math.Min(count, Math.Max(1, (int)Math.Ceiling(count * 0.85)));
+            var youtubeCap = Math.Min(count, Math.Max(1, (int)Math.Ceiling(count * _youTubeSourceShare)));
             var otherCap = Math.Max(1, count - youtubeCap);
             foreach (var source in sourceList)
             {
@@ -273,7 +307,7 @@ public sealed class RadioRecommendationEngine
         return caps;
     }
 
-    private static List<RankedCandidate>? SelectForQuotas(
+    private List<RankedCandidate>? SelectForQuotas(
         List<RankedCandidate> eligible,
         List<TrackFeatures> selected,
         IReadOnlyList<GenreQuota>? quotas)
@@ -300,7 +334,7 @@ public sealed class RadioRecommendationEngine
             var pool = eligible
                 .Where(candidate =>
                     candidate.Features.Genres.Contains(quota.Genre, StringComparer.OrdinalIgnoreCase) &&
-                    candidate.Popularity >= ExplorationPopularityFloor)
+                    candidate.Popularity >= _explorationPopularityFloor)
                 .ToList();
             if (pool.Count > 0)
             {
@@ -361,7 +395,7 @@ public sealed class RadioRecommendationEngine
         return artistOnly.Count > 0 ? artistOnly : remaining;
     }
 
-    private static double Score(
+    private double Score(
         TrackFeatures candidate,
         TasteProfile profile,
         double popularityScore)
@@ -376,26 +410,26 @@ public sealed class RadioRecommendationEngine
             ? 0
             : profile.ArtistAffinity.GetValueOrDefault(candidate.ArtistKey);
 
-        var weightSum = GenreWeight + TagWeight + ArtistWeight + PopularityWeight;
+        var weightSum = _genreWeight + _tagWeight + _artistWeight + _popularityWeight;
         var popularityFactor = genreScore < -0.05 || tagScore < -0.05
-            ? NegativeAffinityPopularityFactor
+            ? _negativeAffinityPopularityFactor
             : 1.0;
-        var score = GenreWeight * genreScore + TagWeight * tagScore + ArtistWeight * artistScore;
-        score += PopularityWeight * popularityFactor * popularityScore;
+        var score = _genreWeight * genreScore + _tagWeight * tagScore + _artistWeight * artistScore;
+        score += _popularityWeight * popularityFactor * popularityScore;
 
         if (candidate.Bpm is > 0 && profile.AverageLikedBpm is > 0)
         {
-            weightSum += BpmWeight;
+            weightSum += _bpmWeight;
             var relativeDistance = Math.Abs(candidate.Bpm.Value - profile.AverageLikedBpm.Value) / profile.AverageLikedBpm.Value;
-            score += BpmWeight * Math.Clamp(1 - relativeDistance / 0.15, 0, 1);
+            score += _bpmWeight * Math.Clamp(1 - relativeDistance / 0.15, 0, 1);
         }
 
         if (!string.IsNullOrWhiteSpace(candidate.MusicalKey) && !string.IsNullOrWhiteSpace(profile.FavoriteKey))
         {
-            weightSum += KeyWeight;
+            weightSum += _keyWeight;
             if (string.Equals(candidate.MusicalKey.Trim(), profile.FavoriteKey, StringComparison.OrdinalIgnoreCase))
             {
-                score += KeyWeight;
+                score += _keyWeight;
             }
         }
 

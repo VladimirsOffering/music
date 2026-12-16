@@ -2,20 +2,24 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Domain;
 
 namespace MusicApp.Api.Sources;
 
-public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger<InternetArchiveSource> logger) : IMusicSource
+public sealed partial class InternetArchiveSource(
+    HttpClient httpClient,
+    ILogger<InternetArchiveSource> logger,
+    IConfiguration configuration) : IMusicSource
 {
-    private const int MinDurationSeconds = 45;
-    private const int MaxDurationSeconds = 1200;
-    private const int MaxTracksPerItem = 8;
-
-    private static readonly string[] ExcludedWords =
-    [
-        "podcast", "audiobook", "audio book", "old time radio", "radio program", "radio show", "speech", "lecture"
-    ];
+    private readonly int _minDurationSeconds = configuration.GetInt("InternetArchive:MinDurationSeconds", 45);
+    private readonly int _maxDurationSeconds = configuration.GetInt("InternetArchive:MaxDurationSeconds", 1200);
+    private readonly int _maxTracksPerItem = configuration.GetInt("InternetArchive:MaxTracksPerItem", 8);
+    private readonly int _searchItemsRows = configuration.GetInt("InternetArchive:SearchItemsRows", 8);
+    private readonly int _genreSearchItemsRows = configuration.GetInt("InternetArchive:GenreSearchItemsRows", 4);
+    private readonly string[] _excludedWords = configuration.GetStringArray(
+        "InternetArchive:ExcludedWords",
+        ["podcast", "audiobook", "audio book", "old time radio", "radio program", "radio show", "speech", "lecture"]);
 
     public MusicSource Source => MusicSource.InternetArchive;
 
@@ -33,7 +37,7 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
         }
 
         var iaQuery = $"collection:(netlabels OR audio_music) AND mediatype:(audio) AND (title:({cleaned}) OR subject:({cleaned}) OR description:({cleaned}))";
-        var items = await SearchItemsAsync(iaQuery, 8, cancellationToken);
+        var items = await SearchItemsAsync(iaQuery, _searchItemsRows, cancellationToken);
         var tracks = await FetchTracksAsync(items, limit, null, cancellationToken);
         return new SourceFetchResult(tracks);
     }
@@ -54,7 +58,7 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
 
         var phraseList = string.Join(" OR ", terms.Select(t => $"\"{t}\""));
         var iaQuery = $"collection:(netlabels OR audio_music) AND mediatype:(audio) AND (subject:({phraseList}) OR title:({phraseList}))";
-        var items = await SearchItemsAsync(iaQuery, 4, cancellationToken);
+        var items = await SearchItemsAsync(iaQuery, _genreSearchItemsRows, cancellationToken);
         if (items.Count == 0)
         {
             return new SourceFetchResult([]);
@@ -148,7 +152,7 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
         }
     }
 
-    private static void ExtractItemTracks(
+    private void ExtractItemTracks(
         JsonElement root,
         ItemRef item,
         int limit,
@@ -209,7 +213,7 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
         var itemAdded = 0;
         foreach (var file in selected.OrderBy(NameOf, StringComparer.OrdinalIgnoreCase))
         {
-            if (tracks.Count >= limit || itemAdded >= MaxTracksPerItem)
+            if (tracks.Count >= limit || itemAdded >= _maxTracksPerItem)
             {
                 break;
             }
@@ -221,7 +225,7 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
             }
 
             var duration = ParseDuration(GetString(file, "length"));
-            if (duration < MinDurationSeconds || duration > MaxDurationSeconds)
+            if (duration < _minDurationSeconds || duration > _maxDurationSeconds)
             {
                 continue;
             }
@@ -312,10 +316,10 @@ public sealed partial class InternetArchiveSource(HttpClient httpClient, ILogger
                || format.Contains("flac", StringComparison.Ordinal);
     }
 
-    private static bool IsExcluded(string value)
+    private bool IsExcluded(string value)
     {
         var normalized = value.ToLowerInvariant();
-        return ExcludedWords.Any(word => normalized.Contains(word, StringComparison.Ordinal));
+        return _excludedWords.Any(word => normalized.Contains(word, StringComparison.Ordinal));
     }
 
     private static string FormatOf(JsonElement file)

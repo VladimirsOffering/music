@@ -4,6 +4,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Domain;
 
 namespace MusicApp.Api.Sources;
@@ -11,10 +12,13 @@ namespace MusicApp.Api.Sources;
 public sealed partial class YouTubeSource(
     HttpClient httpClient,
     ILogger<YouTubeSource> logger,
-    EdgeYouTubeGateway edgeGateway) : IMusicSource, IVideoEmbeddabilityChecker
+    EdgeYouTubeGateway edgeGateway,
+    IConfiguration configuration) : IMusicSource, IVideoEmbeddabilityChecker
 {
-    private const int MinDurationSeconds = 45;
-    private const int MaxDurationSeconds = 1200;
+    private readonly int _minDurationSeconds = configuration.GetInt("YouTube:MinDurationSeconds", 45);
+    private readonly int _maxDurationSeconds = configuration.GetInt("YouTube:MaxDurationSeconds", 1200);
+    private readonly double _embeddabilityCacheHours = configuration.GetDouble("YouTube:EmbeddabilityCacheHours", 24);
+    private readonly double _oEmbedTimeoutSeconds = configuration.GetDouble("YouTube:OEmbedTimeoutSeconds", 5);
 
     private static readonly ConcurrentDictionary<string, EmbeddabilityCacheEntry> EmbeddabilityCache = new(StringComparer.Ordinal);
 
@@ -105,7 +109,7 @@ public sealed partial class YouTubeSource(
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(_oEmbedTimeoutSeconds));
             var watchUrl = Uri.EscapeDataString($"https://www.youtube.com/watch?v={videoId}");
             using var response = await httpClient.GetAsync($"oembed?url={watchUrl}&format=json", timeoutCts.Token);
             if (response.IsSuccessStatusCode)
@@ -159,7 +163,7 @@ public sealed partial class YouTubeSource(
         }
 
         if (EmbeddabilityCache.TryGetValue(videoId, out var cached) &&
-            DateTime.UtcNow - cached.CheckedAt < TimeSpan.FromHours(24))
+            DateTime.UtcNow - cached.CheckedAt < TimeSpan.FromHours(_embeddabilityCacheHours))
         {
             return cached.Embeddable;
         }
@@ -361,7 +365,7 @@ public sealed partial class YouTubeSource(
         return null;
     }
 
-    private static void CollectVideos(JsonElement element, List<YouTubeVideo> results, HashSet<string> seen)
+    private void CollectVideos(JsonElement element, List<YouTubeVideo> results, HashSet<string> seen)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
@@ -388,7 +392,7 @@ public sealed partial class YouTubeSource(
         }
     }
 
-    private static YouTubeVideo? ParseVideoRenderer(JsonElement renderer)
+    private YouTubeVideo? ParseVideoRenderer(JsonElement renderer)
     {
         var videoId = GetString(renderer, "videoId");
         if (string.IsNullOrWhiteSpace(videoId))
@@ -403,7 +407,7 @@ public sealed partial class YouTubeSource(
         }
 
         var duration = ParseClock(ReadText(renderer, "lengthText"));
-        if (duration < MinDurationSeconds || duration > MaxDurationSeconds)
+        if (duration < _minDurationSeconds || duration > _maxDurationSeconds)
         {
             return null;
         }

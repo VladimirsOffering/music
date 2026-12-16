@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MusicApp.Api.Catalog;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
 using MusicApp.Api.Sources;
@@ -8,13 +9,14 @@ namespace MusicApp.Api.Services;
 
 public sealed class OpencodeQueryExpansionService(
     IServiceScopeFactory scopeFactory,
-    ILogger<OpencodeQueryExpansionService> logger)
+    ILogger<OpencodeQueryExpansionService> logger,
+    IConfiguration configuration)
 {
-    private const int SearchLimitPerSource = 6;
-    private const int MaxCandidatesPerQuery = 4;
-    private const int QueryConcurrency = 4;
-    private const int MinDurationSeconds = 30;
-    private const int MaxDurationSeconds = 1800;
+    private readonly int _searchLimitPerSource = configuration.GetInt("Recommendation:OpencodeSearchLimitPerSource", 6);
+    private readonly int _maxCandidatesPerQuery = configuration.GetInt("Recommendation:OpencodeMaxCandidatesPerQuery", 4);
+    private readonly int _queryConcurrency = Math.Max(1, configuration.GetInt("Recommendation:OpencodeQueryConcurrency", 4));
+    private readonly int _minDurationSeconds = configuration.GetInt("Recommendation:OpencodeMinDurationSeconds", 30);
+    private readonly int _maxDurationSeconds = configuration.GetInt("Recommendation:OpencodeMaxDurationSeconds", 1800);
 
     public async Task<IReadOnlyList<RecommendationCandidate>> ExpandAsync(
         IReadOnlyList<string> queries,
@@ -59,7 +61,7 @@ public sealed class OpencodeQueryExpansionService(
             .ToHashSet();
         var checker = sources.OfType<IVideoEmbeddabilityChecker>().FirstOrDefault();
 
-        using var gate = new SemaphoreSlim(QueryConcurrency);
+        using var gate = new SemaphoreSlim(_queryConcurrency);
         var tasks = distinctQueries.Select(async query =>
         {
             await gate.WaitAsync(cancellationToken);
@@ -166,7 +168,7 @@ public sealed class OpencodeQueryExpansionService(
         {
             try
             {
-                var result = await source.SearchAsync(query, SearchLimitPerSource, cancellationToken);
+                var result = await source.SearchAsync(query, _searchLimitPerSource, cancellationToken);
                 return result.Tracks;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -198,7 +200,7 @@ public sealed class OpencodeQueryExpansionService(
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var track in ordered)
         {
-            if (selected.Count >= MaxCandidatesPerQuery)
+            if (selected.Count >= _maxCandidatesPerQuery)
             {
                 break;
             }
@@ -209,7 +211,7 @@ public sealed class OpencodeQueryExpansionService(
             }
 
             if (track.DurationSeconds > 0 &&
-                (track.DurationSeconds < MinDurationSeconds || track.DurationSeconds > MaxDurationSeconds))
+                (track.DurationSeconds < _minDurationSeconds || track.DurationSeconds > _maxDurationSeconds))
             {
                 continue;
             }

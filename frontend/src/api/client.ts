@@ -38,7 +38,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     })
   } catch {
     throw new ApiError(
-      'Не удалось связаться с сервером. Убедитесь, что backend запущен на localhost:5080.',
+      'Не удалось связаться с сервером. Убедитесь, что backend запущен.',
       0,
     )
   }

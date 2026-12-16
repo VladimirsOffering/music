@@ -102,8 +102,8 @@ public class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.OK, startResponse.StatusCode);
         var session = await startResponse.Content.ReadFromJsonAsync<RadioStartResponse>();
         Assert.NotNull(session);
-        Assert.Equal(RadioService.BatchSize, session.Items.Count);
-        Assert.Equal(RadioService.BatchSize, session.Items.Select(t => t.Id).Distinct().Count());
+        Assert.Equal(RadioService.DefaultBatchSize, session.Items.Count);
+        Assert.Equal(RadioService.DefaultBatchSize, session.Items.Select(t => t.Id).Distinct().Count());
         Assert.Contains(session.Items, t => t.Source == "internetArchive");
         Assert.Contains(session.Items, t => t.Source == "youtube");
         Assert.Empty(session.Warnings);
@@ -113,7 +113,7 @@ public class ApiIntegrationTests
         var refillResponse = await client.PostAsync($"/api/radio/sessions/{session.SessionId}/refill", null);
         Assert.Equal(HttpStatusCode.OK, refillResponse.StatusCode);
         var refill = await refillResponse.Content.ReadFromJsonAsync<RadioRefillResponse>();
-        Assert.Equal(RadioService.BatchSize, refill!.Items.Count);
+        Assert.Equal(RadioService.DefaultBatchSize, refill!.Items.Count);
         Assert.DoesNotContain(refill.Items, t => generated.Contains(t.Id));
         generated.UnionWith(refill.Items.Select(t => t.Id));
 
@@ -123,7 +123,7 @@ public class ApiIntegrationTests
         var nextRefillResponse = await client.PostAsync($"/api/radio/sessions/{session.SessionId}/refill", null);
         var nextRefill = await nextRefillResponse.Content.ReadFromJsonAsync<RadioRefillResponse>();
         Assert.NotNull(nextRefill);
-        Assert.Equal(RadioService.BatchSize, nextRefill.Items.Count);
+        Assert.Equal(RadioService.DefaultBatchSize, nextRefill.Items.Count);
         Assert.DoesNotContain(nextRefill.Items, t => t.Id == disliked.Id);
         Assert.DoesNotContain(nextRefill.Items, t => generated.Contains(t.Id));
 

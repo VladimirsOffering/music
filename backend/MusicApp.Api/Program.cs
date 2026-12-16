@@ -1,6 +1,8 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
+using MusicApp.Api.Configuration;
 using MusicApp.Api.Data;
 using MusicApp.Api.Domain;
 using MusicApp.Api.Endpoints;
@@ -9,6 +11,21 @@ using MusicApp.Api.Services;
 using MusicApp.Api.Sources;
 
 var builder = WebApplication.CreateBuilder(args);
+if (!builder.Environment.IsEnvironment("Testing"))
+{
+    builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
+}
+
+if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]) &&
+    string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
+{
+    var serverHost = builder.Configuration["Server:Host"];
+    var serverPort = builder.Configuration.GetInt("Server:Port", 5080);
+    if (!string.IsNullOrWhiteSpace(serverHost) && serverPort is > 0 and <= 65535)
+    {
+        builder.WebHost.UseUrls($"http://{serverHost}:{serverPort}");
+    }
+}
 
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
@@ -33,22 +50,27 @@ builder.Services.AddDbContext<AppDbContext>((services, options) =>
     options.UseSqlite($"Data Source={databasePath};Default Timeout=15");
 });
 
+var userAgent = builder.Configuration["Http:UserAgent"] ?? "MusicApp/1.0 (local music player)";
+var acceptLanguage = builder.Configuration["Http:AcceptLanguage"] ?? "ru-RU,ru;q=0.9,en;q=0.8";
+var audioProxyPoolLifetimeMinutes = builder.Configuration.GetDouble("Http:AudioProxyPoolLifetimeMinutes", 5);
+
 builder.Services.AddHttpClient<InternetArchiveSource>(client =>
 {
-    client.BaseAddress = new Uri("https://archive.org/");
-    client.Timeout = TimeSpan.FromSeconds(20);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicApp/1.0 (local music player)");
+    var baseUrl = builder.Configuration["InternetArchive:BaseUrl"] ?? "https://archive.org/";
+    client.BaseAddress = new Uri(baseUrl);
+    client.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetDouble("InternetArchive:TimeoutSeconds", 20));
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
 });
 
 builder.Services.AddHttpClient("AudioProxy", client =>
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicApp/1.0 (local music player)");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
 }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
 {
     AllowAutoRedirect = true,
     AutomaticDecompression = DecompressionMethods.None,
-    PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    PooledConnectionLifetime = TimeSpan.FromMinutes(audioProxyPoolLifetimeMinutes)
 });
 
 builder.Services.AddSingleton<EdgeYouTubeGateway>();
@@ -56,11 +78,13 @@ builder.Services.AddSingleton<EdgeYouTubeGateway>();
 var youtubeProxyUrl = builder.Configuration["YouTube:ProxyUrl"];
 var youtubeClientBuilder = builder.Services.AddHttpClient<YouTubeSource>(client =>
 {
-    client.BaseAddress = new Uri("https://www.youtube.com/");
-    client.Timeout = TimeSpan.FromSeconds(6);
+    var baseUrl = builder.Configuration["YouTube:BaseUrl"] ?? "https://www.youtube.com/";
+    client.BaseAddress = new Uri(baseUrl);
+    client.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetDouble("YouTube:TimeoutSeconds", 6));
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
+        builder.Configuration["YouTube:UserAgent"] ??
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", acceptLanguage);
 });
 
 if (!string.IsNullOrWhiteSpace(youtubeProxyUrl))
@@ -75,17 +99,36 @@ if (!string.IsNullOrWhiteSpace(youtubeProxyUrl))
 
 builder.Services.AddHttpClient<YandexMusicClient>(client =>
 {
-    client.BaseAddress = new Uri("https://api.music.yandex.net/");
-    client.Timeout = TimeSpan.FromSeconds(20);
+    var baseUrl = builder.Configuration["Yandex:BaseUrl"] ?? "https://api.music.yandex.net/";
+    client.BaseAddress = new Uri(baseUrl);
+    client.Timeout = TimeSpan.FromSeconds(builder.Configuration.GetDouble("Yandex:TimeoutSeconds", 20));
     client.DefaultRequestHeaders.TryAddWithoutValidation(
         "X-Yandex-Music-Client",
-        "YandexMusicDesktopAppWindows/5.131.0");
-    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
+        builder.Configuration["Yandex:ClientHeader"] ?? "YandexMusicDesktopAppWindows/5.131.0");
+    client.DefaultRequestHeaders.TryAddWithoutValidation(
+        "User-Agent",
+        builder.Configuration["Yandex:UserAgent"] ?? "Mozilla/5.0");
 });
 
 builder.Services.AddTransient<IMusicSource>(sp => sp.GetRequiredService<InternetArchiveSource>());
 builder.Services.AddTransient<IMusicSource>(sp => sp.GetRequiredService<YouTubeSource>());
-builder.Services.AddSingleton(new RadioRecommendationEngine(0.2));
+var recommendationOptions = new RadioRecommendationOptions(
+    GenreWeight: builder.Configuration.GetDouble("Recommendation:GenreWeight", 0.28),
+    TagWeight: builder.Configuration.GetDouble("Recommendation:TagWeight", 0.15),
+    ArtistWeight: builder.Configuration.GetDouble("Recommendation:ArtistWeight", 0.15),
+    BpmWeight: builder.Configuration.GetDouble("Recommendation:BpmWeight", 0.03),
+    KeyWeight: builder.Configuration.GetDouble("Recommendation:KeyWeight", 0.02),
+    PopularityWeight: builder.Configuration.GetDouble("Recommendation:PopularityWeight", 0.42),
+    NegativeAffinityPopularityFactor: builder.Configuration.GetDouble("Recommendation:NegativeAffinityPopularityFactor", 0.2),
+    ExplorationPopularityFloor: builder.Configuration.GetDouble("Recommendation:ExplorationPopularityFloor", 0.5),
+    RecentArtistWindow: builder.Configuration.GetInt("Recommendation:RecentArtistWindow", 5),
+    GenreTailWindow: builder.Configuration.GetInt("Recommendation:GenreTailWindow", 2),
+    ExplorationSkipTop: builder.Configuration.GetInt("Recommendation:ExplorationSkipTop", 3),
+    ExplorationPoolLimit: builder.Configuration.GetInt("Recommendation:ExplorationPoolLimit", 4),
+    YouTubeSourceShare: builder.Configuration.GetDouble("Recommendation:YouTubeSourceShare", 0.85));
+builder.Services.AddSingleton(new RadioRecommendationEngine(
+    builder.Configuration.GetDouble("Recommendation:ExplorationRate", 0.2),
+    recommendationOptions));
 builder.Services.AddSingleton<OpencodeRecommendationProvider>();
 builder.Services.AddSingleton<OpencodeQueryExpansionService>();
 builder.Services.AddSingleton<OpencodeUsageTracker>();
