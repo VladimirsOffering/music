@@ -185,76 +185,76 @@ export function RadioPage() {
               </div>
 
               <div className="radio-current__actions">
-                <button
-                  type="button"
-                  className="btn btn--primary btn--lg radio-current__play"
-                  onClick={togglePlay}
-                  disabled={isLoading}
-                >
-                  {isLoading ? (
-                    <LoaderCircle className="spin" size={20} aria-hidden="true" />
-                  ) : isPlaying ? (
-                    <Pause size={20} fill="currentColor" aria-hidden="true" />
-                  ) : (
-                    <Play size={20} fill="currentColor" aria-hidden="true" />
-                  )}
-                  {isPlaying ? 'Пауза' : 'Слушать'}
-                </button>
+                <div className="radio-playback-actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--lg radio-current__play"
+                    onClick={togglePlay}
+                    disabled={isLoading}
+                  >
+                    {isLoading ? (
+                      <LoaderCircle className="spin" size={20} aria-hidden="true" />
+                    ) : isPlaying ? (
+                      <Pause size={20} fill="currentColor" aria-hidden="true" />
+                    ) : (
+                      <Play size={20} fill="currentColor" aria-hidden="true" />
+                    )}
+                    {isPlaying ? 'Пауза' : 'Слушать'}
+                  </button>
 
-                <button
-                  type="button"
-                  className={`round-btn radio-current__feedback ${feedback.feedback === 'like' ? 'is-like' : ''}`}
-                  onClick={feedback.toggleLike}
-                  disabled={feedback.isPending}
-                  aria-label={feedback.feedback === 'like' ? 'Убрать лайк' : 'Нравится'}
-                  aria-pressed={feedback.feedback === 'like'}
-                  title="Нравится — больше похожего"
-                >
-                  <ThumbsUp size={19} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`round-btn radio-current__feedback ${feedback.feedback === 'dislike' ? 'is-dislike' : ''}`}
-                  onClick={feedback.toggleDislike}
-                  disabled={feedback.isPending}
-                  aria-label={feedback.feedback === 'dislike' ? 'Вернуть трек' : 'Не нравится'}
-                  aria-pressed={feedback.feedback === 'dislike'}
-                  title="Не нравится — скрыть и изменить поток"
-                >
-                  <ThumbsDown size={19} aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    className={`round-btn radio-current__feedback ${feedback.feedback === 'like' ? 'is-like' : ''}`}
+                    onClick={feedback.toggleLike}
+                    disabled={feedback.isPending}
+                    aria-label={feedback.feedback === 'like' ? 'Убрать лайк' : 'Нравится'}
+                    aria-pressed={feedback.feedback === 'like'}
+                    title="Нравится — больше похожего"
+                  >
+                    <ThumbsUp size={19} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className={`round-btn radio-current__feedback ${feedback.feedback === 'dislike' ? 'is-dislike' : ''}`}
+                    onClick={feedback.toggleDislike}
+                    disabled={feedback.isPending}
+                    aria-label={feedback.feedback === 'dislike' ? 'Вернуть трек' : 'Не нравится'}
+                    aria-pressed={feedback.feedback === 'dislike'}
+                    title="Не нравится — скрыть и изменить поток"
+                  >
+                    <ThumbsDown size={19} aria-hidden="true" />
+                  </button>
+                </div>
 
-                <div className="radio-stream-controls">
-                  <div className="radio-stream-buttons">
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={handleStart}
-                      disabled={startMutation.isPending}
-                    >
-                      {startMutation.isPending ? (
-                        <LoaderCircle className="spin" size={18} aria-hidden="true" />
-                      ) : (
-                        <RefreshCw size={18} aria-hidden="true" />
-                      )}
-                      {startMutation.isPending ? 'Обновляем…' : 'Новый поток'}
-                    </button>
+                <div className="radio-stream-actions">
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={handleStart}
+                    disabled={startMutation.isPending}
+                  >
+                    {startMutation.isPending ? (
+                      <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                    ) : (
+                      <RefreshCw size={18} aria-hidden="true" />
+                    )}
+                    {startMutation.isPending ? 'Обновляем…' : 'Новый поток'}
+                  </button>
 
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={() => resetRepeats.mutate()}
-                      disabled={resetRepeats.isPending}
-                      title="Разрешить снова предлагать уже выданные треки"
-                    >
-                      {resetRepeats.isPending ? (
-                        <LoaderCircle className="spin" size={18} aria-hidden="true" />
-                      ) : (
-                        <RotateCcw size={18} aria-hidden="true" />
-                      )}
-                      {resetRepeats.isPending ? 'Сбрасываем…' : 'Сбросить повторы'}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={() => resetRepeats.mutate()}
+                    disabled={resetRepeats.isPending}
+                    title="Разрешить снова предлагать уже выданные треки"
+                  >
+                    {resetRepeats.isPending ? (
+                      <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                    ) : (
+                      <RotateCcw size={18} aria-hidden="true" />
+                    )}
+                    {resetRepeats.isPending ? 'Сбрасываем…' : 'Сбросить повторы'}
+                  </button>
                 </div>
               </div>
 

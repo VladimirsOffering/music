@@ -1061,16 +1061,16 @@ ul {
   transition: max-width 0.4s ease;
 }
 
-.radio-current__art--video .video-toggle {
-  max-width: 340px;
-}
-
 .radio-current__art--video {
   max-width: 340px;
 }
 
 .radio-current__art--video.radio-current__art--expanded {
   max-width: 1020px;
+}
+
+.radio-current__art.radio-current__art--video .video-toggle {
+  max-width: 340px;
 }
 
 .radio-current__art .video-toggle,
@@ -1153,22 +1153,35 @@ ul {
 
 .radio-current__actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
   margin-top: 4px;
 }
 
-.radio-stream-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.radio-stream-buttons {
+.radio-playback-actions,
+.radio-stream-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+
+.radio-stream-actions {
+  width: 100%;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.radio-current__actions .btn {
+  height: 40px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.radio-current__actions .round-btn {
+  width: 40px;
+  height: 40px;
 }
 
 .radio-empty {
@@ -2803,6 +2816,11 @@ ul {
   .radio-current__actions .radio-current__play,
   .radio-current__actions .radio-current__feedback {
     display: none;
+  }
+
+  .radio-stream-actions {
+    padding-top: 0;
+    border-top: none;
   }
 
   .mix-control {
