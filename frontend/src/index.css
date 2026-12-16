@@ -122,7 +122,7 @@ ul {
   position: absolute !important;
   top: var(--video-top) !important;
   left: var(--video-left) !important;
-  z-index: 40;
+  z-index: 55;
   width: var(--video-width) !important;
   height: var(--video-height) !important;
   opacity: 1 !important;
@@ -1042,23 +1042,87 @@ ul {
   grid-template-columns: minmax(220px, 340px) minmax(0, 1fr);
 }
 
+.radio-current.radio-current--expanded {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+
+.radio-current--expanded .radio-current__body {
+  width: 100%;
+}
+
 .radio-current__art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   max-width: 220px;
+  transition: max-width 0.4s ease;
+}
+
+.radio-current__art--video .video-toggle {
+  max-width: 340px;
 }
 
 .radio-current__art--video {
   max-width: 340px;
 }
 
+.radio-current__art--video.radio-current__art--expanded {
+  max-width: 1020px;
+}
+
+.radio-current__art .video-toggle,
+.radio-empty__visual .video-toggle {
+  justify-content: center;
+  width: 100%;
+  max-width: 190px;
+}
+
 .radio-current__video {
+  position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
+  overflow: hidden;
   background-color: #000;
   background-position: center;
   background-size: cover;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+.radio-current__video {
+  transition: box-shadow 0.4s ease, border-color 0.4s ease;
+}
+
+.radio-current__art--expanded .radio-current__video {
+  border-color: var(--border-strong);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
+}
+
+.video-expand-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 56;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: #fff;
+  background: rgba(16, 16, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  backdrop-filter: blur(4px);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.video-expand-btn:hover {
+  color: var(--accent);
+  background: rgba(16, 16, 18, 0.92);
+  border-color: var(--accent);
 }
 
 .radio-current__body {
@@ -1095,6 +1159,18 @@ ul {
   margin-top: 4px;
 }
 
+.radio-stream-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.radio-stream-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .radio-empty {
   display: grid;
   grid-template-columns: minmax(140px, 190px) minmax(0, 1fr);
@@ -1104,8 +1180,10 @@ ul {
 
 .radio-empty__visual {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 10px;
   width: 100%;
 }
 

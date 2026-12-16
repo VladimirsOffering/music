@@ -4,6 +4,8 @@ import { useMutation } from '@tanstack/react-query'
 import {
   AudioLines,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RefreshCw,
@@ -50,8 +52,10 @@ export function RadioPage() {
   const upcoming = upcomingAll.filter((item) => readySet.has(item.track.id))
   const feedback = useFeedbackControl(currentTrack?.id ?? -1, currentTrack?.feedback ?? null)
   const [warnings, setWarnings] = useState<string[]>([])
+  const [expandedTrackId, setExpandedTrackId] = useState<number | null>(null)
   const videoSurfaceRef = useRef<HTMLDivElement | null>(null)
   const showCurrentVideo = showVideo && currentTrack?.source === 'youtube'
+  const videoExpanded = showCurrentVideo && expandedTrackId === currentTrack?.id
 
   useEffect(() => {
     const engine = getPlayerEngine()
@@ -59,7 +63,24 @@ export function RadioPage() {
     return () => {
       engine.setVideoSurface(null, false)
     }
-  }, [showCurrentVideo])
+  }, [showCurrentVideo, videoExpanded])
+
+  useEffect(() => {
+    if (!videoExpanded) {
+      return
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExpandedTrackId(null)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [videoExpanded])
 
   const startMutation = useMutation({
     mutationFn: ({ sources, share }: { sources: typeof selected; share: number }) =>
@@ -94,22 +115,57 @@ export function RadioPage() {
     startMutation.mutate({ sources: selected, share: newSharePercent / 100 })
   }
 
+  const videoToggle = (
+    <label className="video-toggle">
+      <input
+        type="checkbox"
+        checked={showVideo}
+        onChange={(event) => {
+          setShowVideo(event.target.checked)
+          if (!event.target.checked) {
+            setExpandedTrackId(null)
+          }
+        }}
+      />
+      <span>Показывать видео</span>
+    </label>
+  )
+
   return (
     <div className="page radio-page">
       <section className={`radio-hero ${currentTrack ? 'radio-hero--active' : ''}`}>
         {currentTrack ? (
-          <div className={`radio-current ${showCurrentVideo ? 'radio-current--video' : ''}`}>
-            <div className={`radio-current__art ${showCurrentVideo ? 'radio-current__art--video' : ''}`}>
+          <div
+            className={`radio-current ${showCurrentVideo ? 'radio-current--video' : ''} ${videoExpanded ? 'radio-current--expanded' : ''}`}
+          >
+            <div
+              className={`radio-current__art ${showCurrentVideo ? 'radio-current__art--video' : ''} ${videoExpanded ? 'radio-current__art--expanded' : ''}`}
+            >
               {showCurrentVideo ? (
                 <div
                   ref={videoSurfaceRef}
                   className="radio-current__video"
                   style={currentTrack.artworkUrl ? { backgroundImage: `url(${currentTrack.artworkUrl})` } : undefined}
                   aria-label="Видео текущего трека"
-                />
+                >
+                  <button
+                    type="button"
+                    className="video-expand-btn"
+                    onClick={() => setExpandedTrackId(videoExpanded ? null : currentTrack.id)}
+                    aria-label={videoExpanded ? 'Свернуть видео' : 'Увеличить видео'}
+                    title={videoExpanded ? 'Свернуть видео' : 'Увеличить видео'}
+                  >
+                    {videoExpanded ? (
+                      <Minimize2 size={17} aria-hidden="true" />
+                    ) : (
+                      <Maximize2 size={17} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               ) : (
                 <Artwork track={currentTrack} size="xl" />
               )}
+              {videoToggle}
             </div>
 
             <div className="radio-current__body">
@@ -168,34 +224,38 @@ export function RadioPage() {
                   <ThumbsDown size={19} aria-hidden="true" />
                 </button>
 
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  onClick={handleStart}
-                  disabled={startMutation.isPending}
-                >
-                  {startMutation.isPending ? (
-                    <LoaderCircle className="spin" size={18} aria-hidden="true" />
-                  ) : (
-                    <RefreshCw size={18} aria-hidden="true" />
-                  )}
-                  {startMutation.isPending ? 'Обновляем…' : 'Новый поток'}
-                </button>
+                <div className="radio-stream-controls">
+                  <div className="radio-stream-buttons">
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={handleStart}
+                      disabled={startMutation.isPending}
+                    >
+                      {startMutation.isPending ? (
+                        <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={18} aria-hidden="true" />
+                      )}
+                      {startMutation.isPending ? 'Обновляем…' : 'Новый поток'}
+                    </button>
 
-                <button
-                  type="button"
-                  className="btn btn--ghost"
-                  onClick={() => resetRepeats.mutate()}
-                  disabled={resetRepeats.isPending}
-                  title="Разрешить снова предлагать уже выданные треки"
-                >
-                  {resetRepeats.isPending ? (
-                    <LoaderCircle className="spin" size={18} aria-hidden="true" />
-                  ) : (
-                    <RotateCcw size={18} aria-hidden="true" />
-                  )}
-                  {resetRepeats.isPending ? 'Сбрасываем…' : 'Сбросить повторы'}
-                </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={() => resetRepeats.mutate()}
+                      disabled={resetRepeats.isPending}
+                      title="Разрешить снова предлагать уже выданные треки"
+                    >
+                      {resetRepeats.isPending ? (
+                        <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                      ) : (
+                        <RotateCcw size={18} aria-hidden="true" />
+                      )}
+                      {resetRepeats.isPending ? 'Сбрасываем…' : 'Сбросить повторы'}
+                    </button>
+                  </div>
+                </div>
               </div>
 
             </div>
@@ -210,6 +270,7 @@ export function RadioPage() {
                   <AudioLines size={22} />
                 </span>
               </div>
+              {videoToggle}
             </div>
 
             <div className="radio-empty__body">
@@ -258,15 +319,6 @@ export function RadioPage() {
         <span className="mix-control__label">Новые</span>
         <span className="mix-control__value">Новых: {newSharePercent}%</span>
       </section>
-
-      <label className="video-toggle">
-        <input
-          type="checkbox"
-          checked={showVideo}
-          onChange={(event) => setShowVideo(event.target.checked)}
-        />
-        <span>Показывать видео</span>
-      </label>
 
       <OpencodePromptField />
 
