@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import {
@@ -54,6 +54,10 @@ export function RadioPage() {
   const [warnings, setWarnings] = useState<string[]>([])
   const [expandedTrackId, setExpandedTrackId] = useState<number | null>(null)
   const videoSurfaceRef = useRef<HTMLDivElement | null>(null)
+  const promptFlushRef = useRef<(() => Promise<void>) | null>(null)
+  const registerPromptFlush = useCallback((flush: () => Promise<void>) => {
+    promptFlushRef.current = flush
+  }, [])
   const showCurrentVideo = showVideo && currentTrack?.source === 'youtube'
   const videoExpanded = showCurrentVideo && expandedTrackId === currentTrack?.id
 
@@ -111,7 +115,8 @@ export function RadioPage() {
     },
   })
 
-  const handleStart = () => {
+  const handleStart = async () => {
+    await promptFlushRef.current?.().catch(() => undefined)
     startMutation.mutate({ sources: selected, share: newSharePercent / 100 })
   }
 
@@ -320,7 +325,7 @@ export function RadioPage() {
         <span className="mix-control__value">Новых: {newSharePercent}%</span>
       </section>
 
-      <OpencodePromptField />
+      <OpencodePromptField registerFlush={registerPromptFlush} />
 
       {currentTrack ? (
         <section className="upcoming-section" aria-label="Следующие треки">

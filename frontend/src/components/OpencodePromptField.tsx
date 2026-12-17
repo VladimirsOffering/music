@@ -6,7 +6,11 @@ import { pushToast } from '../store/toasts'
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
-export function OpencodePromptField() {
+interface OpencodePromptFieldProps {
+  registerFlush?: (flush: () => Promise<void>) => void
+}
+
+export function OpencodePromptField({ registerFlush }: OpencodePromptFieldProps) {
   const promptQuery = useQuery({
     queryKey: ['opencode-prompt'],
     queryFn: api.getOpencodePrompt,
@@ -19,8 +23,7 @@ export function OpencodePromptField() {
   const initializedRef = useRef(false)
   const latestRef = useRef('')
   const savedRef = useRef('')
-  const savingRef = useRef(false)
-  const queuedRef = useRef<string | null>(null)
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
   const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -43,41 +46,37 @@ export function OpencodePromptField() {
     }
   }, [])
 
-  const persist = async (nextValue: string): Promise<void> => {
+  const persist = (nextValue: string): Promise<void> => {
     const next = nextValue.trim()
-    if (savingRef.current) {
-      queuedRef.current = next
-      return
-    }
     if (next === savedRef.current) {
       setStatus('idle')
-      return
+      return saveChainRef.current
     }
 
-    savingRef.current = true
     setStatus('saving')
-    try {
-      const response = await api.saveOpencodePrompt(next)
-      savedRef.current = response.prompt
-      setMaxLength(response.maxLength)
-      const queued = queuedRef.current
-      queuedRef.current = null
-      if (latestRef.current.trim() === next) {
-        latestRef.current = response.prompt
-        setValue(response.prompt)
+    const task = saveChainRef.current.then(async () => {
+      const pending = latestRef.current.trim()
+      if (pending === savedRef.current) {
+        setStatus('idle')
+        return
       }
-      savingRef.current = false
-      if (queued !== null && queued !== savedRef.current) {
-        void persist(queued)
-      } else {
-        setStatus('saved')
+
+      try {
+        const response = await api.saveOpencodePrompt(pending)
+        savedRef.current = response.prompt
+        setMaxLength(response.maxLength)
+        if (latestRef.current.trim() === pending) {
+          latestRef.current = response.prompt
+          setValue(response.prompt)
+        }
+        setStatus(latestRef.current.trim() === savedRef.current ? 'saved' : 'saving')
+      } catch (error) {
+        setStatus('error')
+        pushToast(errorMessage(error, 'Не удалось сохранить пожелания для ИИ.'), 'error')
       }
-    } catch (error) {
-      savingRef.current = false
-      queuedRef.current = null
-      setStatus('error')
-      pushToast(errorMessage(error, 'Не удалось сохранить пожелания для ИИ.'), 'error')
-    }
+    })
+    saveChainRef.current = task
+    return task
   }
 
   const scheduleSave = (nextValue: string) => {
@@ -92,13 +91,17 @@ export function OpencodePromptField() {
     }, 600)
   }
 
-  const flush = () => {
+  const flush = (): Promise<void> => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
     }
-    void persist(latestRef.current)
+    return persist(latestRef.current)
   }
+
+  useEffect(() => {
+    registerFlush?.(flush)
+  })
 
   const statusText = status === 'saving'
     ? 'Сохраняется…'
@@ -125,7 +128,9 @@ export function OpencodePromptField() {
           setValue(event.target.value)
           scheduleSave(event.target.value)
         }}
-        onBlur={flush}
+        onBlur={() => {
+          void flush()
+        }}
         maxLength={maxLength}
         rows={3}
         disabled={promptQuery.isLoading}

@@ -20,6 +20,7 @@ public sealed class RecommendationFeedService
     private readonly int _opencodeCooldownPartialSeconds = 30;
     private readonly int _opencodeCooldownEmptySeconds = 45;
     private readonly int _opencodeErrorCooldownSeconds = 60;
+    private readonly TimeSpan _opencodeInitialWait;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly RadioRecommendationEngine _engine;
@@ -59,6 +60,8 @@ public sealed class RecommendationFeedService
         _opencodeCooldownPartialSeconds = configuration.GetInt("Recommendation:OpencodeCooldownPartialSeconds", 30);
         _opencodeCooldownEmptySeconds = configuration.GetInt("Recommendation:OpencodeCooldownEmptySeconds", 45);
         _opencodeErrorCooldownSeconds = configuration.GetInt("Recommendation:OpencodeErrorCooldownSeconds", 60);
+        _opencodeInitialWait = TimeSpan.FromSeconds(
+            Math.Max(0, configuration.GetInt("Recommendation:OpencodeInitialWaitSeconds", 30)));
         var enabledValue = configuration["Recommendation:OpencodeEnabled"];
         _opencodeEnabled = !string.Equals(enabledValue, "false", StringComparison.OrdinalIgnoreCase) &&
                            !string.Equals(enabledValue, "0", StringComparison.Ordinal);
@@ -195,9 +198,66 @@ public sealed class RecommendationFeedService
 
     private static void ResetOpencodeState(FeedState state)
     {
+        state.OpencodeCancel?.Cancel();
+        state.OpencodeCancel = null;
         state.OpencodeCooldownUntil = DateTime.MinValue;
         state.OpencodeVersion++;
         state.OpencodeRestartPending = true;
+    }
+
+    public async Task WaitForOpencodeBatchAsync(int userId, CancellationToken cancellationToken)
+    {
+        if (!_opencodeEnabled || _opencodeInitialWait <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var state = GetState(userId);
+        var deadline = DateTime.UtcNow + _opencodeInitialWait;
+        while (true)
+        {
+            Task? task;
+            await state.Gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (!_opencode.IsAvailable || !state.OpencodeInFlight)
+                {
+                    return;
+                }
+
+                task = state.OpencodeCurrentTask;
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
+
+            if (task is null)
+            {
+                return;
+            }
+
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(remaining);
+            try
+            {
+                await task.WaitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch
+            {
+                // The previous batch was cancelled or failed; loop to wait for a restarted batch if any.
+            }
+        }
     }
 
     public async Task<IReadOnlyList<RecommendationCandidate>> TakeLikedCandidatesAsync(
@@ -404,11 +464,19 @@ public sealed class RecommendationFeedService
             return;
         }
 
+        var cancel = new CancellationTokenSource();
+        state.OpencodeCancel = cancel;
         state.OpencodeInFlight = true;
         state.OpencodeRestartPending = false;
         var version = state.OpencodeVersion;
         var excludedQueries = state.RecentQueries.ToList();
-        _ = Task.Run(() => GenerateOpencodeBatchAsync(userId, selectedSources, excludedQueries, state, version));
+        state.OpencodeCurrentTask = Task.Run(() => GenerateOpencodeBatchAsync(
+            userId,
+            selectedSources,
+            excludedQueries,
+            state,
+            version,
+            cancel.Token));
     }
 
     private async Task GenerateOpencodeBatchAsync(
@@ -416,7 +484,8 @@ public sealed class RecommendationFeedService
         MusicSource selectedSources,
         IReadOnlyList<string> excludedQueries,
         FeedState state,
-        int version)
+        int version,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -426,19 +495,19 @@ public sealed class RecommendationFeedService
             using (var scope = _scopeFactory.CreateScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                var feedback = await LoadFeedbackAsync(db, userId, CancellationToken.None);
+                var feedback = await LoadFeedbackAsync(db, userId, cancellationToken);
                 var profile = _engine.BuildProfile(feedback);
                 tasteSummary = BuildTasteSummary(profile, feedback);
-                likedKeys = await LoadLikedKeysAsync(db, userId, CancellationToken.None);
+                likedKeys = await LoadLikedKeysAsync(db, userId, cancellationToken);
                 extraPrompt = await db.Users
                     .AsNoTracking()
                     .Where(user => user.Id == userId)
                     .Select(user => user.OpencodePrompt)
-                    .FirstOrDefaultAsync(CancellationToken.None);
+                    .FirstOrDefaultAsync(cancellationToken);
             }
 
             OpencodeQueryGenerationResult plan;
-            await _opencodeGate.WaitAsync();
+            await _opencodeGate.WaitAsync(cancellationToken);
             try
             {
                 plan = await _opencode.GenerateQueriesAsync(
@@ -446,7 +515,7 @@ public sealed class RecommendationFeedService
                     excludedQueries,
                     _opencodeQueryCount,
                     extraPrompt,
-                    CancellationToken.None);
+                    cancellationToken);
             }
             finally
             {
@@ -456,11 +525,11 @@ public sealed class RecommendationFeedService
             _opencodeUsage.Add(userId, plan.Usage);
             var queries = plan.Queries;
             var generated = queries.Count > 0
-                ? await _opencodeQueries.ExpandAsync(queries, selectedSources, userId, CancellationToken.None)
+                ? await _opencodeQueries.ExpandAsync(queries, selectedSources, userId, cancellationToken)
                 : [];
             var added = 0;
 
-            await state.Gate.WaitAsync();
+            await state.Gate.WaitAsync(cancellationToken);
             try
             {
                 if (state.OpencodeVersion != version)
@@ -531,10 +600,11 @@ public sealed class RecommendationFeedService
         }
         finally
         {
-            await state.Gate.WaitAsync();
+            await state.Gate.WaitAsync(CancellationToken.None);
             try
             {
                 state.OpencodeInFlight = false;
+                state.OpencodeCurrentTask = null;
                 if (state.OpencodeRestartPending && state.LastSources is MusicSource sources)
                 {
                     TryStartOpencode(state, userId, sources);
@@ -698,6 +768,8 @@ public sealed class RecommendationFeedService
         public bool OpencodeInFlight { get; set; }
         public bool OpencodeRestartPending { get; set; }
         public int OpencodeVersion { get; set; }
+        public CancellationTokenSource? OpencodeCancel { get; set; }
+        public Task? OpencodeCurrentTask { get; set; }
         public MusicSource? LastSources { get; set; }
         public DateTime OpencodeCooldownUntil { get; set; } = DateTime.MinValue;
         public DateTime LastAlgorithmAttemptUtc { get; set; } = DateTime.MinValue;

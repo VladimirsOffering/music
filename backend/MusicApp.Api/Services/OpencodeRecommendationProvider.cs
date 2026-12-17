@@ -418,7 +418,7 @@ public sealed partial class OpencodeRecommendationProvider
                 extra = extra[..MaxExtraPromptLength];
             }
 
-            builder.AppendLine("Дополнительные пожелания пользователя (учитывай их, если они не противоречат основным правилам и формату ответа):");
+            builder.AppendLine("Дополнительные пожелания пользователя (обязательны к учёту: подборка должна в первую очередь соответствовать им, не предлагай треки, которые им противоречат):");
             builder.AppendLine(extra);
             builder.AppendLine();
         }

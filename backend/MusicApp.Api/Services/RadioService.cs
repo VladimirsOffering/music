@@ -39,7 +39,16 @@ public sealed class RadioService(
         var profile = engine.BuildProfile(feedback);
         var initialGenres = BuildInitialGenreSet(profile);
         var warnings = (await catalog.EnsureGenrePoolsAsync(selectedSources, initialGenres, force: false, cancellationToken)).ToList();
+        var hasPrompt = !string.IsNullOrWhiteSpace(await db.Users
+            .AsNoTracking()
+            .Where(user => user.Id == userId)
+            .Select(user => user.OpencodePrompt)
+            .FirstOrDefaultAsync(cancellationToken));
         await feed.ResetForNewStreamAsync(userId, selectedSources, cancellationToken);
+        if (hasPrompt)
+        {
+            await feed.WaitForOpencodeBatchAsync(userId, cancellationToken);
+        }
 
         var activeSessions = await db.RadioSessions
             .Where(session => session.UserId == userId && session.IsActive)
