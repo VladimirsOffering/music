@@ -140,17 +140,25 @@ export function resetRadioHistory(): Promise<void> {
   return request<void>('/api/radio/reset-history', { method: 'POST' })
 }
 
-export function startRadio(sources: SourceId[], newShare = 0.6): Promise<RadioStartResponse> {
+export function startRadio(
+  sources: SourceId[],
+  newShare = 0.6,
+  diversity = 0.35,
+): Promise<RadioStartResponse> {
   return request<RadioStartResponse>('/api/radio/sessions', {
     method: 'POST',
-    body: { sources, newShare },
+    body: { sources, newShare, diversity },
   })
 }
 
-export function refillRadio(sessionId: string, newShare = 0.6): Promise<RadioRefillResponse> {
+export function refillRadio(
+  sessionId: string,
+  newShare = 0.6,
+  diversity = 0.35,
+): Promise<RadioRefillResponse> {
   return request<RadioRefillResponse>(`/api/radio/sessions/${encodeURIComponent(sessionId)}/refill`, {
     method: 'POST',
-    body: { newShare },
+    body: { newShare, diversity },
   })
 }
 

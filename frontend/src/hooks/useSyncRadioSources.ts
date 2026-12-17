@@ -26,9 +26,11 @@ export function useSyncRadioSources(): void {
     let cancelled = false
     const timer = window.setTimeout(() => {
       const sources = useSourcesStore.getState().selected
-      const share = useRadioSettingsStore.getState().newSharePercent / 100
+      const settings = useRadioSettingsStore.getState()
+      const share = settings.newSharePercent / 100
+      const diversity = settings.diversityPercent / 100
       void api
-        .startRadio(sources, share)
+        .startRadio(sources, share, diversity)
         .then((response) => {
           if (cancelled) {
             return

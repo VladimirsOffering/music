@@ -31,6 +31,8 @@ export function RadioPage() {
   const selected = useSourcesStore((state) => state.selected)
   const newSharePercent = useRadioSettingsStore((state) => state.newSharePercent)
   const setNewSharePercent = useRadioSettingsStore((state) => state.setNewSharePercent)
+  const diversityPercent = useRadioSettingsStore((state) => state.diversityPercent)
+  const setDiversityPercent = useRadioSettingsStore((state) => state.setDiversityPercent)
   const showVideo = useRadioSettingsStore((state) => state.showVideo)
   const setShowVideo = useRadioSettingsStore((state) => state.setShowVideo)
   const queue = usePlayerStore((state) => state.queue)
@@ -87,8 +89,8 @@ export function RadioPage() {
   }, [videoExpanded])
 
   const startMutation = useMutation({
-    mutationFn: ({ sources, share }: { sources: typeof selected; share: number }) =>
-      api.startRadio(sources, share),
+    mutationFn: ({ sources, share, diversity }: { sources: typeof selected; share: number; diversity: number }) =>
+      api.startRadio(sources, share, diversity),
     onSuccess: (response) => {
       setWarnings(response.warnings)
       for (const warning of response.warnings) {
@@ -117,7 +119,11 @@ export function RadioPage() {
 
   const handleStart = async () => {
     await promptFlushRef.current?.().catch(() => undefined)
-    startMutation.mutate({ sources: selected, share: newSharePercent / 100 })
+    startMutation.mutate({
+      sources: selected,
+      share: newSharePercent / 100,
+      diversity: diversityPercent / 100,
+    })
   }
 
   const videoToggle = (
@@ -190,7 +196,8 @@ export function RadioPage() {
               </div>
 
               <div className="radio-current__actions">
-                <div className="radio-playback-actions">
+                <div className="radio-primary-row">
+                  <div className="radio-playback-actions">
                   <button
                     type="button"
                     className="btn btn--primary btn--lg radio-current__play"
@@ -207,28 +214,66 @@ export function RadioPage() {
                     {isPlaying ? 'Пауза' : 'Слушать'}
                   </button>
 
-                  <button
-                    type="button"
-                    className={`round-btn radio-current__feedback ${feedback.feedback === 'like' ? 'is-like' : ''}`}
-                    onClick={feedback.toggleLike}
-                    disabled={feedback.isPending}
-                    aria-label={feedback.feedback === 'like' ? 'Убрать лайк' : 'Нравится'}
-                    aria-pressed={feedback.feedback === 'like'}
-                    title="Нравится — больше похожего"
-                  >
-                    <ThumbsUp size={19} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`round-btn radio-current__feedback ${feedback.feedback === 'dislike' ? 'is-dislike' : ''}`}
-                    onClick={feedback.toggleDislike}
-                    disabled={feedback.isPending}
-                    aria-label={feedback.feedback === 'dislike' ? 'Вернуть трек' : 'Не нравится'}
-                    aria-pressed={feedback.feedback === 'dislike'}
-                    title="Не нравится — скрыть и изменить поток"
-                  >
-                    <ThumbsDown size={19} aria-hidden="true" />
-                  </button>
+                  <div className="radio-feedback-actions">
+                    <button
+                      type="button"
+                      className={`round-btn radio-current__feedback ${feedback.feedback === 'like' ? 'is-like' : ''}`}
+                      onClick={feedback.toggleLike}
+                      disabled={feedback.isPending}
+                      aria-label={feedback.feedback === 'like' ? 'Убрать лайк' : 'Нравится'}
+                      aria-pressed={feedback.feedback === 'like'}
+                      title="Нравится — больше похожего"
+                    >
+                      <ThumbsUp size={19} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className={`round-btn radio-current__feedback ${feedback.feedback === 'dislike' ? 'is-dislike' : ''}`}
+                      onClick={feedback.toggleDislike}
+                      disabled={feedback.isPending}
+                      aria-label={feedback.feedback === 'dislike' ? 'Вернуть трек' : 'Не нравится'}
+                      aria-pressed={feedback.feedback === 'dislike'}
+                      title="Не нравится — скрыть и изменить поток"
+                    >
+                      <ThumbsDown size={19} aria-hidden="true" />
+                    </button>
+                  </div>
+                  </div>
+
+                  <div className="radio-quick-settings" aria-label="Настройки подбора">
+                    <label className="quick-setting__label" htmlFor="radio-new-share">
+                      <span>Новые</span>
+                      <span className="quick-setting__value">{newSharePercent}%</span>
+                    </label>
+                    <input
+                      id="radio-new-share"
+                      className="range quick-setting__range"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={newSharePercent}
+                      onChange={(event) => setNewSharePercent(Number(event.target.value))}
+                      style={{ '--range-progress': `${newSharePercent}%` } as CSSProperties}
+                      aria-label="Доля новых треков"
+                    />
+                    <label className="quick-setting__label" htmlFor="radio-diversity">
+                      <span>Разнообразие</span>
+                      <span className="quick-setting__value">{diversityPercent}%</span>
+                    </label>
+                    <input
+                      id="radio-diversity"
+                      className="range quick-setting__range"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={diversityPercent}
+                      onChange={(event) => setDiversityPercent(Number(event.target.value))}
+                      style={{ '--range-progress': `${diversityPercent}%` } as CSSProperties}
+                      aria-label="Разнообразие подбора"
+                    />
+                  </div>
                 </div>
 
                 <div className="radio-stream-actions">
@@ -267,8 +312,8 @@ export function RadioPage() {
           </div>
         ) : (
           <div className="radio-empty">
-            <div className="radio-empty__visual" aria-hidden="true">
-              <div className="vinyl">
+            <div className="radio-empty__visual">
+              <div className="vinyl" aria-hidden="true">
                 <span className="vinyl__groove vinyl__groove--one" />
                 <span className="vinyl__groove vinyl__groove--two" />
                 <span className="vinyl__label">
@@ -307,23 +352,6 @@ export function RadioPage() {
       </section>
 
       <WarningsBanner warnings={warnings} />
-
-      <section className="mix-control" aria-label="Соотношение новых и лайкнутых треков">
-        <span className="mix-control__label">Лайкнутые</span>
-        <input
-          className="range mix-control__range"
-          type="range"
-          min={0}
-          max={100}
-          step={5}
-          value={newSharePercent}
-          onChange={(event) => setNewSharePercent(Number(event.target.value))}
-          style={{ '--range-progress': `${newSharePercent}%` } as CSSProperties}
-          aria-label="Доля новых треков"
-        />
-        <span className="mix-control__label">Новые</span>
-        <span className="mix-control__value">Новых: {newSharePercent}%</span>
-      </section>
 
       <OpencodePromptField registerFlush={registerPromptFlush} />
 

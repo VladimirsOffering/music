@@ -404,9 +404,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     refillPromise = (async () => {
       try {
+        const settings = useRadioSettingsStore.getState()
         const response = await api.refillRadio(
           sessionId,
-          useRadioSettingsStore.getState().newSharePercent / 100,
+          settings.newSharePercent / 100,
+          settings.diversityPercent / 100,
         )
         for (const warning of response.warnings) {
           pushToast(warning, 'warning')
