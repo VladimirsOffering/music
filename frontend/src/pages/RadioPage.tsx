@@ -127,10 +127,12 @@ export function RadioPage() {
   }
 
   const videoToggle = (
-    <label className="video-toggle">
+    <label className="video-toggle" title="Показывать видео текущего трека">
       <input
+        className="video-toggle__input"
         type="checkbox"
         checked={showVideo}
+        aria-label="Показывать видео"
         onChange={(event) => {
           setShowVideo(event.target.checked)
           if (!event.target.checked) {
@@ -138,7 +140,8 @@ export function RadioPage() {
           }
         }}
       />
-      <span>Показывать видео</span>
+      <span className="video-toggle__switch" aria-hidden="true" />
+      <span className="video-toggle__label">Видео</span>
     </label>
   )
 
@@ -152,16 +155,31 @@ export function RadioPage() {
             <div
               className={`radio-current__art ${showCurrentVideo ? 'radio-current__art--video' : ''} ${videoExpanded ? 'radio-current__art--expanded' : ''}`}
             >
-              {showCurrentVideo ? (
-                <div
-                  ref={videoSurfaceRef}
-                  className="radio-current__video"
-                  style={currentTrack.artworkUrl ? { backgroundImage: `url(${currentTrack.artworkUrl})` } : undefined}
-                  aria-label="Видео текущего трека"
-                >
+              <div
+                className="radio-current__media-frame"
+                style={currentTrack.artworkUrl ? ({ '--media-backdrop': `url(${currentTrack.artworkUrl})` } as CSSProperties) : undefined}
+              >
+                <div className="radio-current__media-backdrop" aria-hidden="true" />
+                <div className="radio-current__media-content">
+                  {showCurrentVideo ? (
+                    <div
+                      ref={videoSurfaceRef}
+                      className="radio-current__video"
+                      style={currentTrack.artworkUrl ? { backgroundImage: `url(${currentTrack.artworkUrl})` } : undefined}
+                      aria-label="Видео текущего трека"
+                    />
+                  ) : (
+                    <Artwork track={currentTrack} size="xl" />
+                  )}
+                </div>
+              </div>
+
+              <div className="radio-current__media-toolbar">
+                {videoToggle}
+                {showCurrentVideo ? (
                   <button
                     type="button"
-                    className="video-expand-btn"
+                    className="media-expand-btn"
                     onClick={() => setExpandedTrackId(videoExpanded ? null : currentTrack.id)}
                     aria-label={videoExpanded ? 'Свернуть видео' : 'Увеличить видео'}
                     title={videoExpanded ? 'Свернуть видео' : 'Увеличить видео'}
@@ -172,11 +190,8 @@ export function RadioPage() {
                       <Maximize2 size={17} aria-hidden="true" />
                     )}
                   </button>
-                </div>
-              ) : (
-                <Artwork track={currentTrack} size="xl" />
-              )}
-              {videoToggle}
+                ) : null}
+              </div>
             </div>
 
             <div className="radio-current__body">
@@ -196,13 +211,13 @@ export function RadioPage() {
               </div>
 
               <div className="radio-current__actions">
-                <div className="radio-primary-row">
-                  <div className="radio-playback-actions">
+                <div className="radio-current__primary">
                   <button
                     type="button"
                     className="btn btn--primary btn--lg radio-current__play"
                     onClick={togglePlay}
                     disabled={isLoading}
+                    aria-label={isPlaying ? 'Пауза' : 'Слушать'}
                   >
                     {isLoading ? (
                       <LoaderCircle className="spin" size={20} aria-hidden="true" />
@@ -238,42 +253,43 @@ export function RadioPage() {
                       <ThumbsDown size={19} aria-hidden="true" />
                     </button>
                   </div>
-                  </div>
+                </div>
 
-                  <div className="radio-quick-settings" aria-label="Настройки подбора">
-                    <label className="quick-setting__label" htmlFor="radio-new-share">
-                      <span>Новые</span>
-                      <span className="quick-setting__value">{newSharePercent}%</span>
-                    </label>
-                    <input
-                      id="radio-new-share"
-                      className="range quick-setting__range"
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={5}
-                      value={newSharePercent}
-                      onChange={(event) => setNewSharePercent(Number(event.target.value))}
-                      style={{ '--range-progress': `${newSharePercent}%` } as CSSProperties}
-                      aria-label="Доля новых треков"
-                    />
-                    <label className="quick-setting__label" htmlFor="radio-diversity">
-                      <span>Разнообразие</span>
-                      <span className="quick-setting__value">{diversityPercent}%</span>
-                    </label>
-                    <input
-                      id="radio-diversity"
-                      className="range quick-setting__range"
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={5}
-                      value={diversityPercent}
-                      onChange={(event) => setDiversityPercent(Number(event.target.value))}
-                      style={{ '--range-progress': `${diversityPercent}%` } as CSSProperties}
-                      aria-label="Разнообразие подбора"
-                    />
-                  </div>
+                <div className="radio-quick-settings" aria-label="Настройки подбора">
+                  <label className="quick-setting__label" htmlFor="radio-new-share">
+                    <span>Новые треки</span>
+                    <span className="quick-setting__value">{newSharePercent}%</span>
+                  </label>
+                  <input
+                    id="radio-new-share"
+                    className="range quick-setting__range"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={newSharePercent}
+                    onChange={(event) => setNewSharePercent(Number(event.target.value))}
+                    style={{ '--range-progress': `${newSharePercent}%` } as CSSProperties}
+                    aria-label="Доля новых треков"
+                    title="Доля новых треков: чем выше, тем меньше лайкнутых в потоке"
+                  />
+                  <label className="quick-setting__label" htmlFor="radio-diversity">
+                    <span>Разнообразие</span>
+                    <span className="quick-setting__value">{diversityPercent}%</span>
+                  </label>
+                  <input
+                    id="radio-diversity"
+                    className="range quick-setting__range"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={diversityPercent}
+                    onChange={(event) => setDiversityPercent(Number(event.target.value))}
+                    style={{ '--range-progress': `${diversityPercent}%` } as CSSProperties}
+                    aria-label="Разнообразие подбора"
+                    title="Разнообразие: больше случайности при подборе треков"
+                  />
                 </div>
 
                 <div className="radio-stream-actions">
@@ -284,9 +300,9 @@ export function RadioPage() {
                     disabled={startMutation.isPending}
                   >
                     {startMutation.isPending ? (
-                      <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                      <LoaderCircle className="spin" size={16} aria-hidden="true" />
                     ) : (
-                      <RefreshCw size={18} aria-hidden="true" />
+                      <RefreshCw size={16} aria-hidden="true" />
                     )}
                     {startMutation.isPending ? 'Обновляем…' : 'Новый поток'}
                   </button>
@@ -299,9 +315,9 @@ export function RadioPage() {
                     title="Разрешить снова предлагать уже выданные треки"
                   >
                     {resetRepeats.isPending ? (
-                      <LoaderCircle className="spin" size={18} aria-hidden="true" />
+                      <LoaderCircle className="spin" size={16} aria-hidden="true" />
                     ) : (
-                      <RotateCcw size={18} aria-hidden="true" />
+                      <RotateCcw size={16} aria-hidden="true" />
                     )}
                     {resetRepeats.isPending ? 'Сбрасываем…' : 'Сбросить повторы'}
                   </button>
