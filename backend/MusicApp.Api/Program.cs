@@ -125,7 +125,8 @@ var recommendationOptions = new RadioRecommendationOptions(
     GenreTailWindow: builder.Configuration.GetInt("Recommendation:GenreTailWindow", 2),
     ExplorationSkipTop: builder.Configuration.GetInt("Recommendation:ExplorationSkipTop", 3),
     ExplorationPoolLimit: builder.Configuration.GetInt("Recommendation:ExplorationPoolLimit", 4),
-    YouTubeSourceShare: builder.Configuration.GetDouble("Recommendation:YouTubeSourceShare", 0.85));
+    YouTubeSourceShare: builder.Configuration.GetDouble("Recommendation:YouTubeSourceShare", 0.85),
+    SelectionJitter: builder.Configuration.GetDouble("Recommendation:SelectionJitter", 0.18));
 builder.Services.AddSingleton(new RadioRecommendationEngine(
     builder.Configuration.GetDouble("Recommendation:ExplorationRate", 0.2),
     recommendationOptions));

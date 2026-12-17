@@ -32,9 +32,11 @@ public sealed class RadioService(
         MusicSource selectedSources,
         double? newShare,
         int userId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double? diversity = null)
     {
         var ratio = NormalizeNewShare(newShare);
+        var selectionJitter = NormalizeSelectionJitter(diversity);
         var feedback = await LoadFeedbackAsync(userId, cancellationToken);
         var profile = engine.BuildProfile(feedback);
         var initialGenres = BuildInitialGenreSet(profile);
@@ -73,7 +75,9 @@ public sealed class RadioService(
             userId,
             _batchSize,
             new HashSet<int>(),
+            new HashSet<string>(StringComparer.Ordinal),
             ratio,
+            selectionJitter,
             cancellationToken);
         if (resolved.Count == 0)
         {
@@ -101,9 +105,11 @@ public sealed class RadioService(
         Guid sessionId,
         double? newShare,
         int userId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double? diversity = null)
     {
         var ratio = NormalizeNewShare(newShare);
+        var selectionJitter = NormalizeSelectionJitter(diversity);
         var session = await db.RadioSessions
             .FirstOrDefaultAsync(
                 item => item.Id == sessionId && item.UserId == userId && item.IsActive,
@@ -119,6 +125,23 @@ public sealed class RadioService(
             .OrderBy(item => item.Position)
             .ToListAsync(cancellationToken);
         var existingIds = existingItems.Select(item => item.TrackId).ToHashSet();
+        var existingSongKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (existingIds.Count > 0)
+        {
+            var existingTracks = await db.Tracks
+                .AsNoTracking()
+                .Where(track => existingIds.Contains(track.Id))
+                .Select(track => new { track.Artist, track.Title })
+                .ToListAsync(cancellationToken);
+            foreach (var track in existingTracks)
+            {
+                var key = RecommendationKeys.Create(track.Artist, track.Title);
+                if (key != "|")
+                {
+                    existingSongKeys.Add(key);
+                }
+            }
+        }
 
         var warnings = new List<string>();
         var resolved = await ResolveBatchAsync(
@@ -126,7 +149,9 @@ public sealed class RadioService(
             userId,
             _batchSize,
             existingIds,
+            existingSongKeys,
             ratio,
+            selectionJitter,
             cancellationToken);
 
         if (resolved.Count < _batchSize)
@@ -137,7 +162,9 @@ public sealed class RadioService(
                 userId,
                 _batchSize - resolved.Count,
                 existingIds,
+                existingSongKeys,
                 ratio,
+                selectionJitter,
                 cancellationToken);
             resolved.AddRange(more);
         }
@@ -197,7 +224,9 @@ public sealed class RadioService(
         int userId,
         int count,
         HashSet<int> usedTrackIds,
+        HashSet<string> usedSongKeys,
         double newShare,
+        double? selectionJitter,
         CancellationToken cancellationToken)
     {
         var result = new List<Track>();
@@ -206,7 +235,10 @@ public sealed class RadioService(
             return result;
         }
 
-        var likedTarget = (int)Math.Round(count * (1 - newShare), MidpointRounding.AwayFromZero);
+        var likedScale = selectionJitter is double diversity && diversity > 0.5
+            ? Math.Max(0, (1 - diversity) / 0.5)
+            : 1;
+        var likedTarget = (int)Math.Floor(count * (1 - newShare) * likedScale);
         if (likedTarget > 0)
         {
             var likedCandidates = await feed.TakeLikedCandidatesAsync(
@@ -220,6 +252,7 @@ public sealed class RadioService(
                 result,
                 count,
                 usedTrackIds,
+                usedSongKeys,
                 cancellationToken);
         }
 
@@ -231,24 +264,10 @@ public sealed class RadioService(
                 userId,
                 remaining,
                 usedTrackIds,
+                usedSongKeys,
+                selectionJitter,
                 cancellationToken);
             result.AddRange(newTracks);
-        }
-
-        if (result.Count < count)
-        {
-            var extraLiked = await feed.TakeLikedCandidatesAsync(
-                userId,
-                sources,
-                count - result.Count,
-                cancellationToken);
-            await AppendExistingTracksAsync(
-                extraLiked,
-                sources,
-                result,
-                count,
-                usedTrackIds,
-                cancellationToken);
         }
 
         return result;
@@ -260,6 +279,7 @@ public sealed class RadioService(
         List<Track> result,
         int limit,
         HashSet<int> usedTrackIds,
+        HashSet<string> usedSongKeys,
         CancellationToken cancellationToken)
     {
         var remaining = limit - result.Count;
@@ -324,15 +344,24 @@ public sealed class RadioService(
                 break;
             }
 
-            if (item.Track is null)
+            if (item.Track is null || usedTrackIds.Contains(item.TrackId))
             {
                 continue;
             }
 
-            if (usedTrackIds.Add(item.TrackId))
+            var songKey = RecommendationKeys.Create(item.Track.Artist, item.Track.Title);
+            if (songKey != "|" && usedSongKeys.Contains(songKey))
             {
-                result.Add(item.Track);
+                continue;
             }
+
+            usedTrackIds.Add(item.TrackId);
+            if (songKey != "|")
+            {
+                usedSongKeys.Add(songKey);
+            }
+
+            result.Add(item.Track);
         }
     }
 
@@ -341,6 +370,8 @@ public sealed class RadioService(
         int userId,
         int count,
         HashSet<int> usedTrackIds,
+        HashSet<string> usedSongKeys,
+        double? selectionJitter,
         CancellationToken cancellationToken)
     {
         var result = new List<Track>();
@@ -356,7 +387,7 @@ public sealed class RadioService(
         while (result.Count < count && attempts < maxAttempts)
         {
             var need = Math.Min(count - result.Count, maxAttempts - attempts);
-            var candidates = await feed.TakeCandidatesAsync(userId, sources, need, cancellationToken);
+            var candidates = await feed.TakeCandidatesAsync(userId, sources, need, cancellationToken, selectionJitter);
             if (candidates.Count == 0)
             {
                 break;
@@ -394,15 +425,24 @@ public sealed class RadioService(
             foreach (var track in resolved)
             {
                 attempts++;
-                if (track is null)
+                if (track is null || usedTrackIds.Contains(track.Id))
                 {
                     continue;
                 }
 
-                if (usedTrackIds.Add(track.Id))
+                var songKey = RecommendationKeys.Create(track.Artist, track.Title);
+                if (songKey != "|" && usedSongKeys.Contains(songKey))
                 {
-                    result.Add(track);
+                    continue;
                 }
+
+                usedTrackIds.Add(track.Id);
+                if (songKey != "|")
+                {
+                    usedSongKeys.Add(songKey);
+                }
+
+                result.Add(track);
 
                 if (result.Count >= count)
                 {
@@ -422,6 +462,17 @@ public sealed class RadioService(
         }
 
         var normalized = value.Value > 1 ? value.Value / 100.0 : value.Value;
+        return Math.Clamp(normalized, 0, 1);
+    }
+
+    private static double? NormalizeSelectionJitter(double? diversity)
+    {
+        if (diversity is null || double.IsNaN(diversity.Value) || double.IsInfinity(diversity.Value))
+        {
+            return null;
+        }
+
+        var normalized = diversity.Value > 1 ? diversity.Value / 100.0 : diversity.Value;
         return Math.Clamp(normalized, 0, 1);
     }
 

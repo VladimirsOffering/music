@@ -31,7 +31,8 @@ public sealed record RadioRecommendationOptions(
     int GenreTailWindow = 2,
     int ExplorationSkipTop = 3,
     int ExplorationPoolLimit = 4,
-    double YouTubeSourceShare = 0.85);
+    double YouTubeSourceShare = 0.85,
+    double SelectionJitter = 0);
 
 public sealed class TasteProfile
 {
@@ -60,6 +61,7 @@ public sealed class RadioRecommendationEngine
     private readonly int _explorationSkipTop;
     private readonly int _explorationPoolLimit;
     private readonly double _youTubeSourceShare;
+    private readonly double _selectionJitter;
 
     public RadioRecommendationEngine(double explorationRate = 0.2, RadioRecommendationOptions? options = null)
     {
@@ -78,6 +80,7 @@ public sealed class RadioRecommendationEngine
         _explorationSkipTop = Math.Max(0, resolved.ExplorationSkipTop);
         _explorationPoolLimit = Math.Max(0, resolved.ExplorationPoolLimit);
         _youTubeSourceShare = Math.Clamp(resolved.YouTubeSourceShare, 0, 1);
+        _selectionJitter = Math.Clamp(resolved.SelectionJitter, 0, 1);
     }
 
     public double ExplorationRate { get; }
@@ -150,7 +153,8 @@ public sealed class RadioRecommendationEngine
         MusicSource sources,
         int count,
         Random? random = null,
-        IReadOnlyList<GenreQuota>? quotas = null)
+        IReadOnlyList<GenreQuota>? quotas = null,
+        double? selectionJitter = null)
     {
         if (candidates.Count == 0 || count <= 0)
         {
@@ -160,14 +164,18 @@ public sealed class RadioRecommendationEngine
         var rng = random ?? Random.Shared;
         var profile = BuildProfile(feedback);
         var popularityScores = BuildPopularityScores(candidates, sources);
+        var jitter = Math.Clamp(selectionJitter ?? _selectionJitter, 0, 1);
         var ranked = candidates
             .Select(candidate =>
             {
                 var popularityScore = popularityScores.GetValueOrDefault(candidate.TrackId, 0.5);
-                return new RankedCandidate(
-                    candidate,
-                    Score(candidate, profile, popularityScore),
-                    popularityScore);
+                var score = Score(candidate, profile, popularityScore);
+                if (jitter > 0)
+                {
+                    score += (rng.NextDouble() - 0.5) * jitter;
+                }
+
+                return new RankedCandidate(candidate, score, popularityScore);
             })
             .OrderByDescending(x => x.Score)
             .ThenByDescending(x => x.Popularity)

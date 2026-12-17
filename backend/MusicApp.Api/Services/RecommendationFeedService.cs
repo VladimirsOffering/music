@@ -71,7 +71,8 @@ public sealed class RecommendationFeedService
         int userId,
         MusicSource selectedSources,
         int count,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double? selectionJitter = null)
     {
         if (count <= 0)
         {
@@ -82,8 +83,9 @@ public sealed class RecommendationFeedService
         await state.Gate.WaitAsync(cancellationToken);
         try
         {
+            await EnsurePersistedHistoryLoadedAsync(state, userId, cancellationToken);
             state.LastSources = selectedSources;
-            await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken);
+            await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken, selectionJitter);
 
             var taken = new List<RecommendationCandidate>();
             while (taken.Count < count && state.Buffer.Count > 0)
@@ -104,7 +106,7 @@ public sealed class RecommendationFeedService
 
             if (taken.Count > 0)
             {
-                await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken);
+                await FillFromAlgorithmAsync(state, userId, selectedSources, cancellationToken, selectionJitter);
             }
 
             TryStartOpencode(state, userId, selectedSources);
@@ -122,9 +124,8 @@ public sealed class RecommendationFeedService
         await state.Gate.WaitAsync(cancellationToken);
         try
         {
+            state.PersistedHistoryLoaded = true;
             state.Recent.Clear();
-            state.LikedRecent.Clear();
-            state.RecentQueries.Clear();
             state.Known.Clear();
             state.Buffer.Clear();
             ResetOpencodeState(state);
@@ -145,6 +146,7 @@ public sealed class RecommendationFeedService
         await state.Gate.WaitAsync(cancellationToken);
         try
         {
+            await EnsurePersistedHistoryLoadedAsync(state, userId, cancellationToken);
             ResetBuffer(state);
             state.RecentQueries.Clear();
             ResetOpencodeState(state);
@@ -168,6 +170,7 @@ public sealed class RecommendationFeedService
         await state.Gate.WaitAsync(cancellationToken);
         try
         {
+            await EnsurePersistedHistoryLoadedAsync(state, userId, cancellationToken);
             ResetBuffer(state);
             state.LastSources = selectedSources;
             ResetOpencodeState(state);
@@ -176,6 +179,55 @@ public sealed class RecommendationFeedService
         finally
         {
             state.Gate.Release();
+        }
+    }
+
+    private async Task EnsurePersistedHistoryLoadedAsync(
+        FeedState state,
+        int userId,
+        CancellationToken cancellationToken)
+    {
+        if (state.PersistedHistoryLoaded)
+        {
+            return;
+        }
+
+        state.PersistedHistoryLoaded = true;
+        if (state.Recent.Count > 0)
+        {
+            return;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var recentRows = await db.RadioQueueItems
+            .AsNoTracking()
+            .Where(item => item.Session != null &&
+                           item.Session.UserId == userId &&
+                           item.Track != null)
+            .OrderByDescending(item => item.GeneratedAt)
+            .ThenByDescending(item => item.Id)
+            .Take(_recentLimit)
+            .Select(item => new { item.TrackId, item.Track!.Artist, item.Track.Title })
+            .ToListAsync(cancellationToken);
+
+        foreach (var row in recentRows.AsEnumerable().Reverse())
+        {
+            var key = RecommendationKeys.Create(row.Artist, row.Title);
+            if (key != "|" && state.Known.Add(key))
+            {
+                state.Recent.Enqueue(key);
+            }
+
+            if (row.TrackId > 0)
+            {
+                state.LikedRecent.Enqueue(row.TrackId);
+            }
+        }
+
+        while (state.LikedRecent.Count > _likedRecentLimit)
+        {
+            state.LikedRecent.Dequeue();
         }
     }
 
@@ -358,7 +410,8 @@ public sealed class RecommendationFeedService
         FeedState state,
         int userId,
         MusicSource selectedSources,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double? selectionJitter = null)
     {
         var needed = _targetBufferSize - state.Buffer.Count;
         if (needed <= 0)
@@ -381,16 +434,14 @@ public sealed class RecommendationFeedService
         var catalog = scope.ServiceProvider.GetRequiredService<CatalogService>();
 
         var feedback = await LoadFeedbackAsync(db, userId, cancellationToken);
-        var likedIds = await db.Feedbacks
-            .AsNoTracking()
-            .Where(item => item.UserId == userId && item.Value == FeedbackValues.Like)
-            .Select(item => item.TrackId)
-            .ToListAsync(cancellationToken);
-        var likedSet = likedIds.ToHashSet();
+        var likedKeys = await LoadLikedKeysAsync(db, userId, cancellationToken);
         var pool = await catalog.GetRadioCandidatesAsync(selectedSources, userId, cancellationToken);
         var unseenTracks = pool
-            .Where(track => !likedSet.Contains(track.Id) &&
-                            !state.Known.Contains(RecommendationKeys.Create(track.Artist, track.Title)))
+            .Where(track =>
+            {
+                var key = RecommendationKeys.Create(track.Artist, track.Title);
+                return key != "|" && !likedKeys.Contains(key) && !state.Known.Contains(key);
+            })
             .ToList();
         if (unseenTracks.Count == 0)
         {
@@ -408,7 +459,8 @@ public sealed class RecommendationFeedService
             selectedSources,
             needed,
             random: null,
-            quotas: [new GenreQuota("russian", russianQuota)]);
+            quotas: [new GenreQuota("russian", russianQuota)],
+            selectionJitter: selectionJitter);
 
         foreach (var feature in chosen)
         {
@@ -765,6 +817,7 @@ public sealed class RecommendationFeedService
         public Queue<string> RecentQueries { get; } = new();
         public Queue<int> LikedRecent { get; } = new();
         public HashSet<string> Known { get; } = new(StringComparer.Ordinal);
+        public bool PersistedHistoryLoaded { get; set; }
         public bool OpencodeInFlight { get; set; }
         public bool OpencodeRestartPending { get; set; }
         public int OpencodeVersion { get; set; }

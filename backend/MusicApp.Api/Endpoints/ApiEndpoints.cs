@@ -203,7 +203,8 @@ public static class ApiEndpoints
                 sources,
                 request?.NewShare,
                 currentUser.UserId,
-                cancellationToken);
+                cancellationToken,
+                request?.Diversity);
             return Results.Ok(response);
         });
 
@@ -215,6 +216,7 @@ public static class ApiEndpoints
             CancellationToken cancellationToken) =>
         {
             double? newShare = null;
+            double? diversity = null;
             using (var reader = new StreamReader(httpRequest.Body))
             {
                 var body = await reader.ReadToEndAsync(cancellationToken);
@@ -224,6 +226,7 @@ public static class ApiEndpoints
                     {
                         var payload = JsonSerializer.Deserialize<RadioRefillRequest>(body);
                         newShare = payload?.NewShare;
+                        diversity = payload?.Diversity;
                     }
                     catch (JsonException)
                     {
@@ -231,7 +234,7 @@ public static class ApiEndpoints
                 }
             }
 
-            var response = await radio.RefillAsync(id, newShare, currentUser.UserId, cancellationToken);
+            var response = await radio.RefillAsync(id, newShare, currentUser.UserId, cancellationToken, diversity);
             return response is null
                 ? Results.NotFound(new { error = "Радио-сессия не найдена. Запустите радио заново." })
                 : Results.Ok(response);

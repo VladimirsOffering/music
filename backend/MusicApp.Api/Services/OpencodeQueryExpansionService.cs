@@ -59,6 +59,23 @@ public sealed class OpencodeQueryExpansionService(
             .Where(item => item.Value == FeedbackValues.Dislike)
             .Select(item => item.TrackId)
             .ToHashSet();
+        var likedKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (likedIds.Count > 0)
+        {
+            var likedRows = await db.Tracks
+                .AsNoTracking()
+                .Where(track => likedIds.Contains(track.Id))
+                .Select(track => new { track.Artist, track.Title })
+                .ToListAsync(cancellationToken);
+            foreach (var row in likedRows)
+            {
+                var key = RecommendationKeys.Create(row.Artist, row.Title);
+                if (key != "|")
+                {
+                    likedKeys.Add(key);
+                }
+            }
+        }
         var checker = sources.OfType<IVideoEmbeddabilityChecker>().FirstOrDefault();
 
         using var gate = new SemaphoreSlim(_queryConcurrency);
@@ -131,7 +148,7 @@ public sealed class OpencodeQueryExpansionService(
             }
 
             var key = RecommendationKeys.Create(track.Artist, track.Title);
-            if (key == "|")
+            if (key == "|" || likedKeys.Contains(key))
             {
                 continue;
             }

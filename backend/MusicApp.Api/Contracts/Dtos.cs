@@ -24,9 +24,9 @@ public sealed record TrackListResponse(IReadOnlyList<TrackDto> Items, IReadOnlyL
 
 public sealed record FeedbackRequest(string? Value);
 
-public sealed record RadioStartRequest(List<string>? Sources, double? NewShare = null);
+public sealed record RadioStartRequest(List<string>? Sources, double? NewShare = null, double? Diversity = null);
 
-public sealed record RadioRefillRequest(double? NewShare);
+public sealed record RadioRefillRequest(double? NewShare, double? Diversity = null);
 
 public sealed record RadioStartResponse(Guid SessionId, IReadOnlyList<TrackDto> Items, IReadOnlyList<string> Warnings);
 
